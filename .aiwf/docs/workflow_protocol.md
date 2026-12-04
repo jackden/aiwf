@@ -2,12 +2,16 @@
 
 This document is the canonical protocol semantics reference for repository-native AI workflow governance.
 
-## Version Identity Policy (v1.7.17.post4)
+## Version Identity Policy (v1.7.17.post6)
 
 Current version state:
-- release version: `1.7.17.post4`
-- tool version: `1.7.17.post4`
+- release version: `1.7.17.post6`
+- tool version: `1.7.17.post6`
 - workflow protocol version: `1.7.10`
+
+Version 1.7.17.post6 qualifies complete initialized workflow roots on local Linux ext4 directory bind mounts. See the [release notes](releases/v1.7.17.post6.md).
+
+Version 1.7.17.post5 documents how to keep a project's workflow outside the product checkout and tests that setup across CLI and MCP operations. See the [release notes](releases/v1.7.17.post5.md).
 
 Version 1.7.17.post4 verifies the saved closure manifest for inspection, checks workflow write destinations before changing evidence, and preserves upgrade and export evidence. See the [release notes](releases/v1.7.17.post4.md).
 

@@ -497,7 +497,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         root = args.repo_root.resolve(strict=True) if args.repo_root else ai_workflow.find_repo_root(Path.cwd())
         with workflow_lock.workflow_lock(root, writer=False, operation="guidance",
-                                         allow_unlocked_observation=not structured):
+                                         allow_unlocked_observation=not structured, read_layout=ai_workflow._query_layout):
             return run(root, args)
     except workflow_lock.WorkflowLockError as error:
         if structured:

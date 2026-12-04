@@ -2,10 +2,60 @@
 
 ## Scope
 
-This guide covers first-time AIWF adoption in a repository that does not yet use the committed v2 layout.
-If the repository already has AIWF files and workflow evidence, use [upgrading.md](upgrading.md) instead.
+Choose where to keep workflow evidence before installing. For third-party use
+with an existing product checkout, use an external workflow directory. Teams
+that want to commit AIWF alongside product code can follow the repository
+installation below. For an existing AIWF installation, use the [upgrade guide](upgrading.md).
 
-## Preconditions
+## External workflow directory
+
+On macOS or Linux, choose a private directory outside all product worktrees
+on [supported local storage](cli_reference.md#concurrent-workflow-operations-and-recovery).
+Keep its location stable across releases. Each project that needs a
+separate task list gets its own directory. The source package and optional
+MCP adapter installation can be shared. Keep both outside the product checkout.
+The following Bash example uses one project named `project-a`. Choose the
+paths for your machine. Core needs Python 3.10+. If your default Python is
+older, select an installed interpreter first, for example
+`export AIWF_PYTHON="$(command -v python3.12)"` when Python 3.12 is available.
+
+```bash
+SOURCE=/absolute/path/to/complete-aiwf-source
+WORKFLOW_ROOT="$HOME/.local/share/aiwf/workspaces/project-a"
+mkdir -p "$WORKFLOW_ROOT"
+"$SOURCE/aiwf" install --target "$WORKFLOW_ROOT" --yes
+"$WORKFLOW_ROOT/aiwf" --repo-root "$WORKFLOW_ROOT" query context --full-workflow
+"$WORKFLOW_ROOT/aiwf" --repo-root "$WORKFLOW_ROOT" new-task first_task
+```
+
+These commands work from the product checkout. The explicit root on daily CLI
+calls selects the external runtime. Tasks, date indexes, events and the
+managed `AGENTS.md` all belong to that external directory. Product edits and
+tests still run in the product checkout. In a handoff, identify the private
+workflow directory and save the full relative task path returned by AIWF.
+When using MCP, also save the project's binding ID. Give the agent
+the expected binding and the absolute path to the external `AGENTS.md` in
+private instructions or the session prompt. Resolve that file's `.aiwf/docs/`
+references against the workflow directory. For CLI operations from the product
+checkout, use the explicit launcher and root shown above. Identify product
+changes in task notes with a product-relative path and commit when available.
+
+For MCP, register the server in the client's **user settings**, with
+`--repo-root` set to the absolute workflow directory and a distinct
+`--binding-id` such as `project-a`. From the product session, verify that
+`aiwf_context` returns that ID and that `aiwf_list_tasks` finds the CLI task.
+[MCP setup walkthrough](examples/mcp_setup.md)
+
+To upgrade, use the new source package and keep this same directory as
+`TARGET`. To stop using AIWF, disable its client entry and stop its server.
+Retain or archive the external directory if you need the task history. Keep
+a shared adapter environment for any projects still using it. [Upgrade steps](upgrading.md#safe-upgrade-order)
+
+## Installing AIWF in the product repository
+
+The remaining steps use the product checkout as the installation target.
+
+### Preconditions
 
 - Run the commands from the repository root.
 - Use Bash and Python 3.10 or newer for the commands below.
@@ -20,6 +70,45 @@ If the repository already has AIWF files and workflow evidence, use [upgrading.m
 - Git is optional for the CLI itself, but you will usually want a git repository if you plan to commit the installed files and future workflow records.
 - An existing `AGENTS.md` is supported.
 - Back up local work before installing AIWF into a repository that already contains edits.
+
+## Using a workflow root in a Linux container
+
+On a Linux host with local ext4 storage, bind the **entire initialized workflow
+root** into the container. Use the directory containing `.aiwf/config.yaml`
+as the bind source. This can be the product checkout or the external workflow
+directory described above. The host and container may use different paths.
+Both need the same view of the config, records, events and recovery marker.
+
+For example, on the host, set `WORKFLOW_ROOT` to the absolute directory and
+`IMAGE` to your project's image with Bash and Python 3.10+ installed.
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$WORKFLOW_ROOT,dst=/work/project" \
+  --workdir /work/project "$IMAGE" \
+  ./aiwf --repo-root /work/project query context --full-workflow
+```
+
+Check `execution` and `result.mutation_root_writable` before creating a task.
+For MCP, bind the adapter to the same directory as seen by its own process.
+Each command releases its lock when it exits, so another agent can create a
+task while the first task is still open. Keep the mount layout stable while
+agents are running. Binding just `.aiwf/records` or `.aiwf/events` into
+separate projects leaves them with different directory locks. Use one
+workflow root for shared evidence. [Lock diagnostics and recovery](cli_reference.md#concurrent-workflow-operations-and-recovery)
+
+If a host command succeeds and a container or sandbox command reports
+`AIWF-LOCK-UNSUPPORTED`, run these from the workflow root in **each**
+environment. Compare the filesystem type, filesystem root and directory
+identity. A successful full-workflow query confirms the shared read lock and
+reports the process's write access. A successful mutation tests the exclusive
+write path.
+
+```bash
+findmnt -T . -o TARGET,FSTYPE,FSROOT,OPTIONS
+stat -Lc 'device=%d inode=%i' .
+./aiwf --repo-root "$PWD" query context --full-workflow
+```
 
 ## Supported Package Contents
 

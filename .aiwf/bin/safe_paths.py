@@ -15,6 +15,18 @@ class SafePathError(ValueError):
     """Raised when a path violates an AIWF filesystem safety boundary."""
 
 
+def linux_mount_id(fd: int) -> str:
+    """Identify the Linux mount of an open descriptor, including bind aliases."""
+    try:
+        info = Path(f"/proc/self/fdinfo/{fd}").read_text(encoding="ascii")
+    except (OSError, UnicodeError) as exc:
+        raise SafePathError("cannot read Linux mount ID from procfs") from exc
+    ids = [line.partition(":")[2].strip() for line in info.splitlines() if line.startswith("mnt_id:")]
+    if len(ids) != 1 or not ids[0].isascii() or not ids[0].isdecimal():
+        raise SafePathError("cannot determine Linux mount ID from procfs")
+    return ids[0]
+
+
 def lexical_relative(path: Path, root: Path) -> str:
     try:
         return path.relative_to(root).as_posix()

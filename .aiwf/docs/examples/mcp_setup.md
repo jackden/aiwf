@@ -4,23 +4,23 @@
 
 ## 1. 在要管理的專案確認 AIWF Core
 
-以下指令適用於 macOS 或 Linux 的 Bash。先在終端機進入**要管理的專案根目錄**。在同一個終端機執行後續指令，並為這個工作目錄取一個專屬的代號。本文以 `project-a` 為例。
+以下指令適用於 macOS 或 Linux 的 Bash。把 AIWF 當作第三方工具使用時，先依[外置安裝指南](../adoption_guide.md#external-workflow-directory)建立私有工作目錄，再用終端機進入該目錄。如果團隊選擇把 Core 裝進產品 repo，就進入該 repo。以下的 `WORKFLOW_ROOT` 一律指向**安裝 Core 的目錄**。為此目錄指定一個代號，本文以 `project-a` 為例。
 
 ```bash
-PROJECT_DIR="$(pwd -P)"
+WORKFLOW_ROOT="$(pwd -P)"
 BINDING_ID="project-a"
 MCP_VENV="$HOME/.venvs/aiwf-mcp"
 export AIWF_PYTHON="$(command -v python3)"
 "$AIWF_PYTHON" --version
 ```
 
-需要 Python 3.10 以上。如果顯示較舊的版本，請把上面的 `python3` 換成本機已安裝的版本，例如 `python3.12`，再確認一次。首次安裝 Core 時，從可信任的 AIWF 來源套件執行 `/path/to/aiwf-package/aiwf install --target "$PROJECT_DIR" --yes`。專案已有 Core 就直接執行下列檢查。[首次安裝](../adoption_guide.md) · [升級既有專案](../upgrading.md)
+需要 Python 3.10 以上。如果顯示較舊的版本，請把上面的 `python3` 換成本機已安裝的版本，例如 `python3.12`，再確認一次。在選定的工作目錄安裝好 Core 後，執行下列檢查。[首次安裝](../adoption_guide.md) · [升級既有專案](../upgrading.md)
 
 ```bash
 ./aiwf query context --full-workflow
 ```
 
-看到 `"execution": "ok"` 再繼續。本文使用 Core `1.7.17.post4` 與 Adapter `0.3.2`。如果 CLI 不認得 `query`，請先升級 Core。若回報 `AIWF-LOCK-UNSUPPORTED`，請檢查專案所在的檔案系統。[支援的本機儲存環境](../cli_reference.md#concurrent-workflow-operations-and-recovery)
+看到 `"execution": "ok"` 再繼續。本文使用 Core `1.7.17.post6` 與 Adapter `0.3.2`。如果 CLI 不認得 `query`，請先升級 Core。若回報 `AIWF-LOCK-UNSUPPORTED`，請依訊息中的原因，檢查執行 MCP 的環境看到的檔案系統、掛載位置與工作目錄。[支援的本機儲存環境](../cli_reference.md#concurrent-workflow-operations-and-recovery)
 
 ## 2. 取得並安裝 Adapter
 
@@ -53,24 +53,26 @@ MCP_WHEEL="$MCP_VENV/wheels/aiwf_mcp-0.3.2-py3-none-any.whl"
 
 ## 3. 在你使用的用戶端註冊
 
-**Codex CLI** 可直接用同一個終端機註冊。`get` 會顯示剛儲存的執行檔與參數。確認 `--repo-root` 後面是要管理的專案，再從該專案開啟新的 Codex 對話。完整的註冊選項可執行 `codex mcp add --help` 查看。
+外置部署請將連線存入用戶端的使用者設定。從產品工作區開啟對話時，在私人工作指示或提示中提供外置 `AGENTS.md` 的絕對路徑及預期 binding ID。該檔提到的 `.aiwf/docs/` 位於外置工作目錄。需要從產品目錄執行已授權的 CLI 操作時，使用 `"$WORKFLOW_ROOT/aiwf" --repo-root "$WORKFLOW_ROOT"` 再接子命令。產品程式碼與測試仍依產品自己的規則操作。
+
+**Codex CLI** 可直接用同一個終端機註冊。`get` 會顯示剛儲存的執行檔與參數。核對 `--repo-root` 指向選定的 AIWF 工作目錄，再從產品工作區開啟新的 Codex 對話。完整的註冊選項可執行 `codex mcp add --help` 查看。
 
 ```bash
-codex mcp add "aiwf-$BINDING_ID" -- "$MCP_VENV/bin/aiwf-mcp" --repo-root "$PROJECT_DIR" --binding-id "$BINDING_ID"
+codex mcp add "aiwf-$BINDING_ID" -- "$MCP_VENV/bin/aiwf-mcp" --repo-root "$WORKFLOW_ROOT" --binding-id "$BINDING_ID"
 codex mcp get "aiwf-$BINDING_ID"
 ```
 
 **GitHub Copilot CLI** 可用同樣的執行檔和參數註冊，然後在專案內開啟 Copilot 對話。[Copilot CLI MCP 設定](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers)
 
 ```bash
-copilot mcp add "aiwf-$BINDING_ID" -- "$MCP_VENV/bin/aiwf-mcp" --repo-root "$PROJECT_DIR" --binding-id "$BINDING_ID"
+copilot mcp add "aiwf-$BINDING_ID" -- "$MCP_VENV/bin/aiwf-mcp" --repo-root "$WORKFLOW_ROOT" --binding-id "$BINDING_ID"
 copilot mcp get "aiwf-$BINDING_ID"
 ```
 
-**VS Code** 可從命令選擇區執行 `MCP: Add Server`，選擇 **Command (stdio)**。把下列範例的兩個路徑換成虛擬環境及專案的實際絕對路徑，輸入完整啟動指令，並為伺服器取名，例如 `aiwf-project-a`。儲存後在該工作區開啟 Copilot 對話。[VS Code 本機 MCP 設定](https://github.com/microsoft/vscode-docs/blob/main/docs/agent-customization/mcp-servers.md)
+**VS Code** 可從命令選擇區執行 `MCP: Add Server`，選擇 **Command (stdio)**。把下列範例的兩個路徑換成虛擬環境及 AIWF 工作目錄的實際絕對路徑。外置部署請存到使用者設定檔，再於產品工作區開啟 Copilot 對話。[VS Code 本機 MCP 設定](https://github.com/microsoft/vscode-docs/blob/main/docs/agent-customization/mcp-servers.md)
 
 ```text
-"/absolute/path/to/aiwf-mcp-venv/bin/aiwf-mcp" --repo-root "/absolute/path/to/project" --binding-id project-a
+"/absolute/path/to/aiwf-mcp-venv/bin/aiwf-mcp" --repo-root "/absolute/path/to/workflow-root" --binding-id project-a
 ```
 
 需要手動編輯設定時，三種用戶端的範本位於 `$MCP_VENV/share/aiwf-mcp/examples/`。保留現有伺服器設定，把 AIWF 那一筆加進去。直接在終端機執行 `aiwf-mcp --repo-root …` 會等候用戶端送出請求，日常使用由用戶端啟動它即可。

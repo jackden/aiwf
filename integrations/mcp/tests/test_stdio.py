@@ -76,10 +76,11 @@ def note(root, task, note_id, *, scopes, drift=False):
 
 
 @asynccontextmanager
-async def connect(root, *server_flags, env=None):
+async def connect(root, *server_flags, env=None, cwd=None):
     params = StdioServerParameters(
         command=sys.executable, args=["-B", "-m", "aiwf_mcp", "--repo-root", str(root), *server_flags],
-        cwd=root.parent, env={"PYTHONPATH": str(PACKAGE / "src"), "AIWF_EVENT_LOG": "1", **(env or {})})
+        cwd=root.parent if cwd is None else cwd,
+        env={"PYTHONPATH": str(PACKAGE / "src"), "AIWF_EVENT_LOG": "1", **(env or {})})
     async with stdio_client(params) as streams:
         async with ClientSession(*streams, read_timeout_seconds=35) as session:
             discovery = await session.discover()

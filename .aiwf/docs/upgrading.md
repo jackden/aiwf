@@ -38,6 +38,13 @@ GitHub ZIP downloads and git clones are both supported as source packages when
 
 ## Safe Upgrade Order
 
+For an [external installation](adoption_guide.md#external-workflow-directory),
+set `TARGET` to the existing private workflow directory. Keep the new source
+package outside the product checkout. After upgrading, look up an existing
+task using its full path relative to `TARGET`. If an older handoff contains an
+absolute path into a retained snapshot, identify the intended workflow directory
+and confirm the task there before writing.
+
 Stop workflow writers before upgrading. When upgrading from v1.7.16 or another
 older installer, run the new source package's launcher. Its destination checks
 and file comparisons take effect on the **first** attempt. An already-running
@@ -105,10 +112,43 @@ A v1 project with a custom `layout.records_root` keeps that directory as its v2 
 
 During apply, the installer records the original plan as `*_upgrade.pending` under `.aiwf/migrations/`. An interrupted report write keeps the upgrade open even after the runtime files match. Restore access to the directory, then repeat check and apply from the same source bytes with the same migration options. The finished `*_upgrade.md` records the verified result.
 
+With legacy migration enabled, the new pending file preserves the original
+relocation report and the identities of the entries scheduled to move. A retry
+can finish the report after the last rename and keeps both the relocation and
+upgrade reports. If an older migration pending file lacks this evidence, the
+command stops. Preserve the pending file and the migration directory, and use
+the pre-upgrade backup to recover that migration.
+
 Relocation is fail-closed when both a legacy source and its canonical destination
 exist. AIWF reports `AIWF-RELOCATE-CONFLICT-001`, returns `2`, and does not
 overwrite, merge, or delete either path automatically. The operator must review
 and resolve the conflict before `relocate --apply` or upgrade apply.
+
+Legacy migration checks the ordered moves before changing the target. Each
+destination is checked in the layout produced by earlier moves. A duplicate
+destination or an unusable configured records or event-log path blocks the
+plan. If a v2 configuration keeps its current records or event-log path, the
+history already at that path must remain accessible after the moves. For
+example, moving `docs/knowledge` would also move an active record root at
+`docs/knowledge/records`. The preview identifies this conflict before apply.
+On Linux, source and destination parents must support a rename on the
+same mount. A mount attached to the source entry through a visible bind alias
+also blocks that rename. On an ext4 directory bind, moving a child mount into
+active records would prevent subsequent workflow commands and is refused.
+An archive mount outside active storage may travel with its parent directory.
+
+Upgrade previews check the files in each selected repair group, the applicable
+configuration change, and the report and pending-intent operations. A repair
+of one guide can require replacing its byte-identical siblings. A launcher-only
+repair leaves those guides in place. A retry with the same source and options
+finishes the remaining work using the original report. Run the preview again
+if another process changes the mount layout, files, permissions or source
+package before apply.
+
+When a Linux upgrade needs to install or repair the root `aiwf` launcher,
+the target mount must permit execution. A writable `noexec` target can store
+the launcher but cannot run it. Standalone relocation can still be run from
+an executable copy of AIWF because it only moves data.
 
 ## What Upgrade Preserves
 

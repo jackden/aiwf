@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from unittest.mock import Mock
 
 import pytest
 
@@ -2214,6 +2215,68 @@ def test_relocate_apply_conflict_preflight_blocks_all_entries(tmp_path: Path, ca
     assert not (root / ".aiwf" / "migrations").exists()
 
 
+@pytest.fixture
+def one_linux_mount(monkeypatch):
+    # These tests vary the three descriptor IDs. Direct mountinfo and alias
+    # attachment behavior have separate tests against an actual Linux kernel.
+    snapshot = Mock(spec=ai_workflow.workflow_lock.MaintenanceMounts, points=frozenset(), subdirectory_ext4=False)
+    snapshot.is_attachment.return_value = False
+    monkeypatch.setattr(ai_workflow.workflow_lock, "maintenance_mounts", lambda root: snapshot)
+    monkeypatch.setattr(sys, "platform", "linux")
+
+
+@pytest.mark.parametrize("command,mode", [
+    ("relocate", "--dry-run"), ("relocate", "--apply"),
+    ("upgrade", "--check"), ("upgrade", "--dry-run"), ("upgrade", "--apply"),
+])
+@pytest.mark.parametrize("boundary,reason", [
+    ("target_parent", "same Linux mount"),
+    ("source", "source is a mount point"),
+    ("unknown", "cannot determine relocation mount identity"),
+])
+def test_legacy_migration_checks_all_mounts_before_writing(tmp_path, capsys, monkeypatch, one_linux_mount,
+                                                         command, mode, boundary, reason):
+    root = _seed_upgrade_target_repo(tmp_path)
+    destination_parent = root / ".aiwf/records"
+    destination_parent.mkdir()
+    late_source = root / "docs/ai_20260610"
+    before = _snapshot_tree(root)
+    checked = []
+
+    def mount_id(path):
+        checked.append(path)
+        if boundary == "unknown" and path == late_source:
+            raise ai_workflow.SafePathError("procfs unavailable")
+        if (boundary == "target_parent" and path == destination_parent) or (boundary == "source" and path == late_source):
+            return "81"
+        return "72"
+
+    monkeypatch.setattr(ai_workflow, "_linux_relocation_mount_id", mount_id)
+    flags = ["--legacy-docs"] if command == "relocate" else ["--migrate-legacy-docs", "--source", str(REPO_ROOT)]
+    assert ai_workflow.main(["--repo-root", str(root), command, mode, *flags]) == 2
+    output = capsys.readouterr()
+    message = output.out + output.err
+    assert reason in message and "docs/ai_20260610 -> .aiwf/records/ai_20260610" in message
+    assert root / "docs/workflow_protocol.md" in checked
+    assert _snapshot_tree(root) == before
+
+
+def test_legacy_migration_checks_nearest_existing_destination_parent(tmp_path, monkeypatch, one_linux_mount):
+    root = _init_repo(tmp_path)
+    (root / "docs/workflow_protocol.md").write_text("legacy")
+    checked = []
+
+    def mount_id(path):
+        assert path.exists()
+        checked.append(path)
+        return "72"
+
+    monkeypatch.setattr(ai_workflow, "_linux_relocation_mount_id", mount_id)
+    assert ai_workflow.main(["--repo-root", str(root), "relocate", "--legacy-docs", "--apply"]) == 0
+    assert root in checked  # Both .aiwf and .aiwf/docs were missing during preflight.
+    assert (root / ".aiwf/docs/workflow_protocol.md").read_text() == "legacy"
+
+
 def test_relocate_apply_already_relocated_is_a_truthful_noop(tmp_path: Path, capsys):
     root = _init_repo(tmp_path)
     destination = root / ".aiwf" / "docs" / "workflow_protocol.md"
@@ -2414,6 +2477,132 @@ def test_relocate_apply_writes_config(tmp_path: Path, capsys):
     assert 'event_log: ".aiwf/events/events.jsonl"' in config_text
     assert "legacy_enabled: true" in config_text
     assert (root / ".aiwf" / "events" / "events.jsonl").exists()
+
+
+@pytest.mark.parametrize("command,mode", [
+    ("relocate", "--dry-run"), ("relocate", "--apply"),
+    ("upgrade", "--check"), ("upgrade", "--dry-run"), ("upgrade", "--apply"),
+])
+@pytest.mark.parametrize("case", ["occupied", "event_parent", "owner", "healthy"])
+def test_projected_legacy_layout(tmp_path, capsys, command, mode, case):
+    root = _init_repo(tmp_path)
+    shutil.copytree(REPO_ROOT / ".aiwf/bin", root / ".aiwf/bin",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy2(REPO_ROOT / "aiwf", root / "aiwf")
+    date = "ai_20260610"
+    task = Path(date, "001_old", "task.md")
+    (root / "docs" / task.parent).mkdir(parents=True)
+    (root / "docs" / task).write_bytes(b"historical bytes\n")
+    incoming = root / "docs/knowledge"
+    incoming.mkdir()
+    records = ".aiwf/docs/knowledge/records" if case == "occupied" else ".aiwf/records"
+    event = ".aiwf/docs/knowledge/history/events.jsonl"
+    (root / ".aiwf/config.yaml").write_text(
+        f"aiwf_layout_version: 2\nrecord_root: {records}\nevent_log: {event}\n"
+    )
+    if case == "occupied":
+        (incoming / "records" / date).mkdir(parents=True)
+    elif case == "event_parent":
+        (incoming / "history").write_text("existing document")
+    elif case == "owner":
+        (incoming / "history/.aiwf").mkdir(parents=True)
+        (incoming / "history/.aiwf/config.yaml").write_text("aiwf_layout_version: 2\n")
+    else:
+        (incoming / "history").mkdir()
+        (incoming / "archive.md").write_text("retain me")
+
+    def native(*args):
+        return subprocess.run([sys.executable, "-B", str(root / ".aiwf/bin/ai_workflow.py"),
+                               "--repo-root", str(root), *args], capture_output=True, text=True)
+
+    assert native("query", "context").returncode == 0
+    before = _snapshot_tree(root)
+    flags = ["--legacy-docs"] if command == "relocate" else ["--migrate-legacy-docs", "--source", str(REPO_ROOT)]
+    rc = ai_workflow.main(["--repo-root", str(root), command, mode, *flags])
+    out = capsys.readouterr()
+    if case != "healthy":
+        assert rc == 2, out.out + out.err
+        diagnostic = {"occupied": date, "event_parent": "history", "owner": "history"}[case]
+        assert diagnostic in out.out + out.err
+        assert _snapshot_tree(root) == before
+    elif mode == "--apply":
+        assert rc == 0, out.out + out.err
+        assert (root / records / task).read_bytes() == b"historical bytes\n"
+        assert (root / ".aiwf/docs/knowledge/archive.md").read_text() == "retain me"
+        assert native("query", "context").returncode == 0
+        assert native("new-task", "after_migration").returncode == 0
+    else:
+        assert rc == 0, out.out + out.err
+        assert _snapshot_tree(root) == before
+
+
+@pytest.mark.parametrize("mode", ["--check", "--dry-run", "--apply"])
+def test_projected_records_cannot_become_an_installed_file(tmp_path, capsys, mode):
+    root = _init_repo(tmp_path)
+    (root / ".aiwf/bin").mkdir(parents=True)
+    (root / ".aiwf/config.yaml").write_text(
+        "aiwf_layout_version: 2\nrecord_root: .aiwf/docs/cli_reference.md\n"
+    )
+    before = _snapshot_tree(root)
+    rc = ai_workflow.main(["--repo-root", str(root), "upgrade", mode, "--source", str(REPO_ROOT)])
+    output = capsys.readouterr()
+    assert rc == 2 and "cli_reference.md" in output.out + output.err
+    assert _snapshot_tree(root) == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file access")
+@pytest.mark.parametrize("mode", ["--check", "--dry-run", "--apply"])
+def test_selected_readonly_member_refused_before_upgrade_intent(tmp_path, capsys, mode):
+    root = _seed_current_v2_repo(tmp_path)
+    (root / ".aiwf/docs/adoption_guide.md").write_text("needs repair")
+    member = root / ".aiwf/docs/agent_rules/00_index.md"
+    member.chmod(0o444)
+    if os.access(member, os.W_OK):
+        pytest.skip("requires an ordinary user")
+    before = _snapshot_tree(root)
+    rc = ai_workflow.main(["--repo-root", str(root), "upgrade", mode, "--source", str(REPO_ROOT)])
+    output = capsys.readouterr()
+    assert rc == 2 and member.name in output.out + output.err
+    assert _snapshot_tree(root) == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory-handle access")
+@pytest.mark.parametrize("command,mode", [
+    ("relocate", "--dry-run"), ("relocate", "--apply"),
+    ("upgrade", "--check"), ("upgrade", "--dry-run"), ("upgrade", "--apply"),
+])
+@pytest.mark.parametrize("where", [".aiwf/audit", ".aiwf/bin", "product"])
+def test_maintenance_directory_handle_access(tmp_path, capsys, command, mode, where):
+    root = _init_repo(tmp_path)
+    (root / "docs/workflow_protocol.md").write_text("first move")
+    date = "ai_20260610"
+    (root / "docs" / date).mkdir()
+    (root / "docs" / date / "index.md").write_bytes(b"original history")
+    (root / ".aiwf/audit/records").mkdir(parents=True)
+    (root / ".aiwf/config.yaml").write_text("aiwf_layout_version: 2\nrecord_root: .aiwf/audit/records\n")
+    blocked = root / where
+    blocked.mkdir(exist_ok=True)
+    before = _snapshot_tree(root)
+    original = blocked.stat().st_mode & 0o777
+    blocked.chmod(0o333)
+    try:
+        if os.access(blocked, os.R_OK):
+            pytest.skip("requires an ordinary user")
+        flags = ["--legacy-docs"] if command == "relocate" else ["--migrate-legacy-docs", "--source", str(REPO_ROOT)]
+        rc = ai_workflow.main(["--repo-root", str(root), command, mode, *flags])
+    finally:
+        blocked.chmod(original)
+    output = capsys.readouterr()
+    message = output.out + output.err
+    if where != "product":
+        assert rc == 2 and where in message, message
+        assert _snapshot_tree(root) == before
+    else:
+        assert rc == 0, message
+        if mode == "--apply":
+            assert (root / ".aiwf/audit/records" / date / "index.md").read_bytes() == b"original history"
+        else:
+            assert _snapshot_tree(root) == before
 
 
 def test_legacy_record_relocation_uses_existing_v2_records_root(tmp_path):
@@ -5827,7 +6016,7 @@ def test_diagnostics_registry_consistency():
 
 
 def test_current_release_version_projection_is_converged():
-    release = "1.7.17.post4"
+    release = "1.7.17.post6"
     protocol = "1.7.10"
     assert ai_workflow.AIWF_TOOL_VERSION == release
     assert ai_workflow.WORKFLOW_PROTOCOL_VERSION == protocol
@@ -9026,3 +9215,138 @@ def test_package_output_protects_project_and_existing_handoff(tmp_path, monkeypa
     (unrelated / "document").write_text("keep")
     assert ai_workflow.main([*args[:-1], str(unrelated), "--format", "directory"]) == 2
     assert (unrelated / "document").read_text() == "keep"
+
+
+@pytest.mark.parametrize("repair", ["docs", "launcher", "noop"])
+def test_upgrade_selected_repair_group_controls_all_payload_writes(tmp_path, monkeypatch, repair):
+    root = _seed_current_v2_repo(tmp_path)
+    if repair == "docs":
+        (root / ".aiwf/docs/adoption_guide.md").write_text("stale\n")
+    elif repair == "launcher":
+        (root / "aiwf").chmod(0o644)
+    copied = []
+    original = ai_workflow.safe_copy_file_no_symlink
+
+    def observe(source, destination, *args):
+        copied.append(destination.relative_to(root).as_posix())
+        return original(source, destination, *args)
+
+    monkeypatch.setattr(ai_workflow, "safe_copy_file_no_symlink", observe)
+    args = ["--repo-root", str(root), "upgrade", "--source", str(REPO_ROOT)]
+    assert ai_workflow.main([*args, "--apply"]) == 0
+    if repair == "docs":
+        assert ".aiwf/docs/agent_rules/00_index.md" in copied
+        assert set(copied) == {p.relative_to(REPO_ROOT).as_posix()
+                               for p in ai_workflow._managed_package_files(REPO_ROOT, ".aiwf/docs")}
+    else:
+        assert copied == (["aiwf"] if repair == "launcher" else [])
+
+
+def _interrupted_upgrade_after_relocation(root, monkeypatch):
+    historical = root / "docs/ai_20260610/001_legacy/task.md"
+    historical.parent.mkdir(parents=True)
+    historical.write_text("existing history\n")
+    args = ["--repo-root", str(root), "upgrade", "--source", str(REPO_ROOT), "--migrate-legacy-docs"]
+    unlink = os.unlink
+
+    def interrupt_cleanup(path, *args, **kwargs):
+        if str(path).endswith("_upgrade.pending"):
+            raise OSError("synthetic failure removing upgrade intent after PASS report")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", interrupt_cleanup)
+        patch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {interrupt_cleanup})
+        assert ai_workflow.main([*args, "--apply"]) == 2
+    reports = root / ".aiwf/migrations"
+    pending, = reports.glob("*_upgrade.pending")
+    report = pending.with_suffix(".md")
+    assert report.read_text().endswith("- PASS\n")
+    assert (root / ".aiwf/records/ai_20260610/001_legacy/task.md").read_text() == "existing history\n"
+    return args, pending, report
+
+
+def test_upgrade_cleanup_retry_preserves_completed_reports(tmp_path, monkeypatch):
+    root = _seed_current_v2_repo(tmp_path)
+    args, pending, report = _interrupted_upgrade_after_relocation(root, monkeypatch)
+    before = _snapshot_tree(root)
+    report_stat = report.stat()
+    for mode in ("--check", "--dry-run"):
+        assert ai_workflow.main([*args, mode]) == 0
+        assert _snapshot_tree(root) == before
+    assert ai_workflow.main([*args, "--apply"]) == 0
+    del before[pending.relative_to(root).as_posix()]
+    assert _snapshot_tree(root) == before
+    assert os.path.samestat(report_stat, report.stat())
+
+
+@pytest.mark.parametrize("mode", ["--check", "--dry-run", "--apply"])
+def test_upgrade_pending_report_conflict_blocks_before_writes(tmp_path, monkeypatch, capsys, mode):
+    root = _seed_current_v2_repo(tmp_path)
+    args, _, report = _interrupted_upgrade_after_relocation(root, monkeypatch)
+    report.write_text("independent migration evidence\n")
+    before = _snapshot_tree(root)
+    capsys.readouterr()
+    assert ai_workflow.main([*args, mode]) == 2
+    output = capsys.readouterr()
+    assert "conflict" in (output.out + output.err).lower()
+    assert _snapshot_tree(root) == before
+
+
+def test_upgrade_apply_consumes_validated_relocation_entries(tmp_path, monkeypatch):
+    root = _seed_current_v2_repo(tmp_path)
+    date = "ai_20260610"
+    legacy = root / "docs" / date
+    legacy.mkdir()
+    (legacy / "index.md").write_text("retain\n")
+    discover = ai_workflow._candidate_legacy_docs_relocation_paths
+    scans = []
+
+    def observe(project):
+        scans.append(project)
+        return discover(project)
+
+    monkeypatch.setattr(ai_workflow, "_candidate_legacy_docs_relocation_paths", observe)
+    assert ai_workflow.main(["--repo-root", str(root), "upgrade", "--apply",
+                             "--migrate-legacy-docs", "--source", str(REPO_ROOT)]) == 0
+    assert scans == [root]
+    assert (root / ".aiwf/records" / date / "index.md").read_text() == "retain\n"
+
+
+@pytest.mark.parametrize("mode", ["--check", "--dry-run", "--apply"])
+def test_upgrade_moving_its_source_package_is_rejected_before_writes(tmp_path, capsys, mode):
+    root = _init_repo(tmp_path)
+    source = _seed_minimal_upgrade_source(root / "docs/knowledge/upgrade-package")
+    before = _snapshot_tree(root)
+    assert ai_workflow.main(["--repo-root", str(root), "upgrade", mode,
+                             "--migrate-legacy-docs", "--source", str(source)]) == 2
+    output = capsys.readouterr()
+    assert "source package" in (output.out + output.err).lower()
+    assert _snapshot_tree(root) == before
+
+
+@pytest.mark.parametrize("event_name", ["00_index.md", "00_INDEX.md", "project-events.jsonl"])
+@pytest.mark.parametrize("mode", ["--check", "--dry-run", "--apply"])
+def test_upgrade_selected_docs_group_preserves_configured_event_log(tmp_path, capsys, event_name, mode):
+    root = _seed_current_v2_repo(tmp_path)
+    config = root / ".aiwf/config.yaml"
+    relative = f".aiwf/docs/agent_rules/{event_name}"
+    config.write_text(config.read_text().replace(".aiwf/events/events.jsonl", relative))
+    log = root / relative
+    history = b'{"event_type":"validation","result":"pass"}\n'
+    log.write_bytes(history)
+    managed = root / ".aiwf/docs/agent_rules/00_index.md"
+    same_log = os.path.samefile(log, managed)
+    (root / ".aiwf/docs/adoption_guide.md").write_text("stale guide\n")
+    before = _snapshot_tree(root)
+    rc = ai_workflow.main(["--repo-root", str(root), "upgrade", mode, "--source", str(REPO_ROOT)])
+    if same_log:
+        output = capsys.readouterr()
+        assert rc == 2
+        assert "event log" in (output.out + output.err).lower()
+        assert _snapshot_tree(root) == before
+    else:
+        assert rc == 0
+        assert log.read_bytes() == history
+        if mode == "--apply":
+            assert (root / ".aiwf/docs/adoption_guide.md").read_bytes() == (REPO_ROOT / ".aiwf/docs/adoption_guide.md").read_bytes()

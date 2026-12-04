@@ -4,9 +4,91 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 import shutil
+import subprocess
+import sys
 
 from test_stdio import ROOT, cli, connect, inventory, project, successful
-from test_workflow import BIND, FLAGS, envelope
+from test_workflow import BIND, FLAGS, envelope, events
+
+
+def test_external_runtime_preserves_product_checkout(tmp_path, monkeypatch):
+    product = tmp_path / "product checkout"
+    runtime = tmp_path / "private workflow"
+    product.mkdir()
+    runtime.mkdir()
+    monkeypatch.chdir(product)
+    monkeypatch.setenv("AIWF_PYTHON", sys.executable)
+
+    def run(*args):
+        return subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE).stdout
+
+    run("git", "init", "--quiet", "--template=")
+    (product / "AGENTS.md").write_text("Product-owned engineering rules.\n")
+    (product / ".gitignore").write_text("local.cache\n")
+    run("git", "add", "-f", "--", "AGENTS.md", ".gitignore")
+    (product / "local.cache").write_bytes(b"ignored product state")
+    (product / "notes.txt").write_text("untracked work in progress\n")
+
+    def product_state():
+        contents = inventory(product)
+        modes = {name: (product / name).lstat().st_mode for name in contents}
+        return contents, modes, product.stat().st_mode
+
+    original = product_state()
+    run(ROOT / "aiwf", "install", "--target", runtime, "--yes")
+    assert product_state() == original
+    entry = [runtime / "aiwf", "--repo-root", runtime]
+    run(*entry, "new-task", "before_upgrade")
+    before = json.loads(run(*entry, "query", "list"))["result"]["tasks"]
+    assert len(before) == 1
+    first_path = before[0]["task_path"]
+    first_task = inventory(runtime / first_path)
+
+    # A stale managed document forces a real apply even with the same release.
+    guide = ".aiwf/docs/adoption_guide.md"
+    (runtime / guide).write_text("previous guide\n")
+    upgrade = [ROOT / "aiwf", "--repo-root", runtime, "upgrade", "--source", ROOT]
+    assert "repair_required: yes" in run(*upgrade, "--check")
+    run(*upgrade, "--dry-run")
+    assert "AIWF-UPGRADE-OK" in run(*upgrade, "--apply")
+    assert (runtime / guide).read_bytes() == (ROOT / guide).read_bytes()
+    assert inventory(runtime / first_path) == first_task
+    assert product_state() == original
+
+    async def use_mcp():
+        async with connect(runtime, "--binding-id", BIND["binding_id"], cwd=product) as reader:
+            context = successful(await reader.call_tool("aiwf_context", {}))
+            assert context["repository"]["binding_id"] == BIND["binding_id"]
+            assert context["interface"]["mode"] == "read-only"
+            listing = successful(await reader.call_tool("aiwf_list_tasks", {}))
+            assert [row["task_path"] for row in listing["result"]["tasks"]] == [first_path]
+
+        async with connect(runtime, *FLAGS, cwd=product) as writer:
+            created = envelope(await writer.call_tool("aiwf_new_task", {**BIND, "name": "via_mcp"}))
+            assert created["operation_status"] == "succeeded"
+            task_path = created["target"]
+            recorded = envelope(await writer.call_tool("aiwf_record", {
+                **BIND, "task_path": task_path, "kind": "validation", "result": "pass",
+                "command": "synthetic adoption check",
+            }))
+            assert recorded["operation_status"] == "succeeded"
+            return task_path
+
+    second_path = asyncio.run(use_mcp())
+    after = json.loads(run(*entry, "query", "list"))["result"]["tasks"]
+    assert {row["task_path"] for row in after} == {first_path, second_path}
+    local = events(runtime / second_path / ".aiwf/events.jsonl")
+    validations = [event for event in local if event.get("event") == "validation_recorded"]
+    assert len(validations) == 1
+    assert validations[0] in events(runtime / ".aiwf/events/events.jsonl")
+    assert product_state() == original
+
+    # Retire this external installation after disconnecting its stdio clients.
+    retained = tmp_path / "retained workflow"
+    runtime.rename(retained)
+    assert (retained / second_path / ".aiwf/events.jsonl").is_file()
+    assert inventory(retained / first_path) == first_task
+    assert product_state() == original
 
 
 def test_daily_writes_match_cli_files_events_index_and_manifest(project, tmp_path, monkeypatch):

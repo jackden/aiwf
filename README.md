@@ -6,15 +6,15 @@ Repository-native, lightweight deterministic workflow governance for AI-assisted
 
 AI-generated work can be useful before it is complete. A claim may be narrowed
 by review, corrected, re-validated, or left bounded by an external dependency.
-AIWF keeps those workflow decisions and their evidence visible in the
-repository.
+AIWF keeps those decisions and their evidence in a workflow directory. Teams
+can keep it outside the product checkout or version it alongside their code.
 
 Git records how code changed. AIWF records the workflow evidence used to
 validate, review, correct, and close the work.
 
 ## Optional MCP workflow interface
 
-To use AIWF from Codex CLI, GitHub Copilot CLI or VS Code, install the optional adapter and point your client at the project that contains `./aiwf`. Start in read-only mode, call `aiwf_context` to verify the project, then list its tasks. The setup guide includes building from source, installing a wheel and enabling task creation. [MCP setup walkthrough (繁體中文)](.aiwf/docs/examples/mcp_setup.md)
+To use AIWF from Codex CLI, GitHub Copilot CLI or VS Code, install the optional adapter and bind it to the directory containing the installed Core. For external adoption this is the private workflow directory. Start in read-only mode, call `aiwf_context` to verify the binding, then list its tasks. [MCP setup walkthrough (繁體中文)](.aiwf/docs/examples/mcp_setup.md)
 
 Adapter 0.3.2 supports MCP `2026-07-28` and `2025-11-25` over the same local stdio command. The adapter reference covers tool inputs, permissions, operator review and client configuration examples. [Adapter reference (English)](integrations/mcp/README.md)
 
@@ -24,7 +24,12 @@ Use Python 3.10+ and a trusted local source package containing the executable
 `aiwf` and its `.aiwf/` package. Use macOS or Linux for installation and
 upgrade writes. On native Windows you can preview setup. Daily workflow writes
 also require a supported local filesystem on macOS or Linux.
-Run this command from the repository that should receive AIWF.
+**To use AIWF as a third-party tool, choose a private workflow directory outside
+your product checkout.** The launcher, agent rules, tasks and events all live
+there. Follow the [external setup and first task](.aiwf/docs/adoption_guide.md#external-workflow-directory).
+
+**To version AIWF alongside product code**, run this command from the product
+repository that should receive the launcher, `.aiwf/` and managed `AGENTS.md` block.
 
 ```bash
 /path/to/aiwf-package/aiwf install --target . --yes
@@ -46,7 +51,9 @@ byte-for-byte.
 
 ## Quick start: verify your installation
 
-This task checks whether your project's root `AGENTS.md` contains the installed
+Run these commands from the directory where you installed Core. For an external
+installation, change into your private workflow directory first.
+This task checks whether its `AGENTS.md` contains the installed
 instruction block. In Bash, check that the installed Runtime can query this
 worktree, then create the task once.
 
@@ -194,13 +201,13 @@ public releases for adoption. Tool and protocol versions evolve independently.
 
 | Field | Value |
 | --- | --- |
-| Current Release | `1.7.17.post4` |
-| Tool Version | `1.7.17.post4` |
+| Current Release | `1.7.17.post6` |
+| Tool Version | `1.7.17.post6` |
 | Workflow Protocol Version | `1.7.10` |
-| Latest Release Notes | [v1.7.17.post4](.aiwf/docs/releases/v1.7.17.post4.md) |
+| Latest Release Notes | [v1.7.17.post6](.aiwf/docs/releases/v1.7.17.post6.md) |
 | GitHub Releases | [jackden/aiwf releases](https://github.com/jackden/aiwf/releases) |
 
-This tree pairs Core `1.7.17.post4` with adapter `0.3.2`. The `0.2.1`
+This tree pairs Core `1.7.17.post6` with adapter `0.3.2`. The `0.2.1`
 adapter in the [post1 candidate notes](.aiwf/docs/releases/v1.7.17.post1.md)
 was the pairing recorded for that earlier candidate.
 

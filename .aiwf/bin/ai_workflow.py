@@ -61,9 +61,11 @@ import subprocess
 import sys
 import stat
 import tempfile
+import unicodedata
 import zipfile
 from collections import Counter
 from dataclasses import asdict, dataclass
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
@@ -81,6 +83,7 @@ from safe_paths import (  # noqa: E402
     find_symlink_component,
     find_tree_symlink,
     lexical_relative,
+    linux_mount_id,
     reject_symlink_components,
     require_destination_handles,
     safe_copy_file_no_symlink,
@@ -119,7 +122,7 @@ SCHEMA_V17 = "ai-workflow-v1.7"
 CURRENT_SCHEMA_VERSION = SCHEMA_V17
 SUPPORTED_SCHEMA_VERSIONS = {SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17}
 WORKFLOW_PROTOCOL_VERSION = "1.7.10"
-AIWF_TOOL_VERSION = "1.7.17.post4"
+AIWF_TOOL_VERSION = "1.7.17.post6"
 MCP_SETUP_HINT = "To connect an MCP client, see .aiwf/docs/examples/mcp_setup.md"
 QUERY_CONTRACT_VERSION = 1
 MUTATION_CONTRACT_VERSION = 1
@@ -1598,7 +1601,7 @@ def find_repo_root(start: Path) -> Path:
     raise SystemExit("ERROR: cannot find repo root. Run under a repo containing .aiwf/config.yaml or .aiwf/bin/ai_workflow.py.")
 
 
-def _parse_aiwf_layout_config(text: str) -> dict[str, str]:
+def _parse_aiwf_layout_config(text: str, *, require_unique: bool = False) -> dict[str, str]:
     section: Optional[str] = None
     values: dict[str, str] = {}
     for raw_line in text.splitlines():
@@ -1618,20 +1621,21 @@ def _parse_aiwf_layout_config(text: str) -> dict[str, str]:
                 continue
             if key in {"aiwf_layout_version", "legacy_enabled"} and not value:
                 raise SystemExit(f"ERROR: {key} in .aiwf/config.yaml cannot be empty.")
-            values[key] = value
-            continue
-        if section != "layout":
-            raise SystemExit("ERROR: invalid .aiwf/config.yaml structure; expected `layout:` section.")
-        stripped = line.strip()
-        if ":" not in stripped:
-            raise SystemExit(f"ERROR: invalid .aiwf/config.yaml line: {line}")
-        key, value = stripped.split(":", 1)
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key != "records_root":
-            continue
-        if not value:
-            raise SystemExit("ERROR: records_root in .aiwf/config.yaml cannot be empty.")
+        else:
+            if section != "layout":
+                raise SystemExit("ERROR: invalid .aiwf/config.yaml structure; expected `layout:` section.")
+            stripped = line.strip()
+            if ":" not in stripped:
+                raise SystemExit(f"ERROR: invalid .aiwf/config.yaml line: {line}")
+            key, value = stripped.split(":", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key != "records_root":
+                continue
+            if not value:
+                raise SystemExit("ERROR: records_root in .aiwf/config.yaml cannot be empty.")
+        if require_unique and key in values:
+            raise ValueError("Duplicate workflow layout setting.")
         values[key] = value
     return values
 
@@ -1680,7 +1684,10 @@ def load_aiwf_config(repo_root: Path) -> AIWFConfig:
     if not config_path.exists():
         return AIWFConfig(layout=default_aiwf_layout_config())
     content = config_path.read_text(encoding="utf-8", errors="replace")
-    parsed = _parse_aiwf_layout_config(content)
+    return _config_from_layout_settings(_parse_aiwf_layout_config(content))
+
+
+def _config_from_layout_settings(parsed: dict[str, str]) -> AIWFConfig:
     version_raw = parsed.get("aiwf_layout_version", "1").strip()
     try:
         version = int(version_raw)
@@ -1900,7 +1907,7 @@ def write_file(root: Path, path: Path, content: str, update_existing: bool = Fal
     return WriteResult(path, action)
 
 
-def _preflight_workflow_files(root: Path, *paths: Path) -> None:
+def _preflight_workflow_files(root: Path, *paths: Path, create_only: bool = False) -> None:
     """Check the complete write set before the first governed file is changed."""
     for path in paths:
         try:
@@ -1908,6 +1915,8 @@ def _preflight_workflow_files(root: Path, *paths: Path) -> None:
         except SystemExit as exc:
             raise ValueError(f"AIWF-WRITE-DESTINATION: {exc}") from exc
         validate_destination(path, root)
+        if create_only and path.exists():
+            continue
         existing = path
         while not existing.exists():
             existing = existing.parent
@@ -2213,20 +2222,344 @@ def _validate_skeleton_destinations(root: Path, report_path: Path) -> None:
         validate_destination(path, root)
 
 
-def _validate_relocation_entries(root: Path, entries: Sequence[RelocationEntry]) -> None:
-    for entry in entries:
-        if entry.exists:
-            directory = entry.source.is_dir()
-            validate_destination(entry.source, root, directory=directory)
-            if not entry.destination_exists:
-                if not entry.destination.is_relative_to(root / ".aiwf"):
-                    raise SafePathError(f"legacy migration destination is outside .aiwf: {rel(root, entry.destination)}")
-                validate_destination(entry.destination, root, directory=directory)
-                parent = entry.destination.parent
-                while not parent.exists():
-                    parent = parent.parent
-                if entry.source.stat().st_dev != parent.stat().st_dev:
-                    raise SafePathError(f"relocation requires the same filesystem: {entry.label}")
+def _linux_relocation_mount_id(path: Path) -> str:
+    # O_PATH also works for an unreadable regular file that can be renamed.
+    fd = os.open(path, getattr(os, "O_PATH", os.O_RDONLY | os.O_NONBLOCK) | os.O_NOFOLLOW)
+    try:
+        return linux_mount_id(fd)
+    finally:
+        os.close(fd)
+
+
+class RelocationPlan:
+    """Resolve the current backing path of an entry after each planned rename."""
+
+    def __init__(self, root: Path, entries: Sequence[RelocationEntry]):
+        self.root = root
+        self.entries = tuple(entries)
+        self.moves: list[RelocationEntry] = []
+        self.parents: set[Path] = set()
+        self._opened_directories: set[Path] = set()
+        self._name_rules: dict[Path, tuple[bool, bool]] = {}
+        for entry in self.entries:
+            if entry.classification == "relocatable":
+                self._check_move(entry)
+                self.moves.append(entry)
+                self.parents.update(self._parents(entry.destination))
+
+    def _parents(self, path: Path) -> Iterable[Path]:
+        for parent in path.parents:
+            if parent == self.root:
+                break
+            yield parent
+
+    @cached_property
+    def mounts(self):
+        return workflow_lock.maintenance_mounts(self.root) if sys.platform.startswith("linux") else None
+
+    def _directory_name_rules(self, parent: Path) -> tuple[bool, bool]:
+        """Case folding and normalization for names created in this projected directory."""
+        while True:
+            original = self.origin(parent)
+            if original is not None and original.is_dir():
+                break
+            if parent == parent.parent:
+                raise SafePathError(f"cannot establish directory name semantics: {parent}")
+            parent = parent.parent
+        if original in self._name_rules:
+            return self._name_rules[original]
+        if sys.platform == "darwin":
+            # Darwin's _PC_CASE_SENSITIVE (sys/unistd.h) is per volume.
+            sensitive = os.pathconf(original, 11)
+            if sensitive not in (0, 1):
+                raise SafePathError(f"cannot establish volume name semantics: {original}")
+            rules = (not sensitive, True)
+        elif sys.platform.startswith("linux"):
+            # Existing names give the directory's answer without a write probe.
+            # An empty ext4 directory can still carry FS_CASEFOLD_FL.
+            folded = None
+            with os.scandir(original) as children:
+                for child in children:
+                    alternate = child.name.swapcase()
+                    if not child.name.isascii() or alternate == child.name:
+                        continue
+                    try:
+                        other = (original / alternate).lstat()
+                    except FileNotFoundError:
+                        folded = False
+                        break
+                    info = child.stat(follow_symlinks=False)
+                    if not os.path.samestat(info, other):
+                        folded = False
+                        break
+                    if stat.S_ISDIR(info.st_mode) or info.st_nlink == 1:
+                        folded = True
+                        break
+            if folded is None:
+                import array
+                import fcntl
+                flags = array.array("l", [0])
+                fd = os.open(original, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    # Linux FS_IOC_GETFLAGS = _IOR('f', 1, long).
+                    fcntl.ioctl(fd, 0x80006601 | (flags.itemsize << 16), flags, True)
+                except OSError as exc:
+                    raise SafePathError(f"cannot establish directory name semantics: {original}") from exc
+                finally:
+                    os.close(fd)
+                folded = bool(flags[0] & 0x40000000)
+            rules = (folded, folded)
+        else:
+            raise SafePathError(f"cannot establish directory name semantics: {original}")
+        self._name_rules[original] = rules
+        return rules
+
+    def suffix(self, path: Path, prefix: Path) -> Path | None:
+        """Return the suffix using each directory's own comparison rules."""
+        if path.is_relative_to(prefix):
+            return path.relative_to(prefix)
+        if len(path.parts) < len(prefix.parts):
+            return None
+        differences = [(i, a, b) for i, (a, b) in enumerate(zip(path.parts, prefix.parts)) if a != b]
+        for _, a, b in differences:
+            if unicodedata.normalize("NFD", a).casefold() != unicodedata.normalize("NFD", b).casefold():
+                return None
+        for index, a, b in differences:
+            fold, normalize = self._directory_name_rules(Path(*prefix.parts[:index]))
+            if normalize:
+                a, b = unicodedata.normalize("NFD", a), unicodedata.normalize("NFD", b)
+            if (a.casefold() if fold else a) != (b.casefold() if fold else b):
+                return None
+        return Path(*path.parts[len(prefix.parts):])
+
+    def same_path(self, left: Path, right: Path) -> bool:
+        return len(left.parts) == len(right.parts) and self.suffix(left, right) is not None
+
+    def _contains(self, paths: set[Path], target: Path) -> bool:
+        return target in paths or any(self.same_path(target, other) for other in paths)
+
+    def origin(self, path: Path) -> Path | None:
+        """Map a future pathname back to today. A moved-away subtree is absent."""
+        for move in reversed(self.moves):
+            suffix = self.suffix(path, move.destination)
+            if suffix is not None:
+                path = move.source / suffix
+            elif self.suffix(path, move.source) is not None:
+                return None
+        return path
+
+    def _check_move(self, entry: RelocationEntry) -> None:
+        root, source, target = self.root, entry.source, entry.destination
+        description = f"{rel(root, source)} -> {rel(root, target)}"
+        directory = source.is_dir()
+        validate_destination(source, root, directory=directory)
+        if self.suffix(target, root / ".aiwf") is None:
+            raise SafePathError(f"legacy migration destination is outside .aiwf: {description}")
+        physical = self.origin(target)
+        if physical is None:
+            raise SafePathError(f"unavailable migration destination: {description}")
+        validate_destination(physical, root, directory=directory)
+        if physical.exists() or self._contains(self.parents, target):
+            raise SafePathError(f"relocation destination already exists: {description}")
+        # A missing directory inherits the mount of its closest existing parent
+        # in the projected tree, including parents brought in by earlier moves.
+        backing = self._writable_parent(target)
+        self._writable_parent(source)
+        if source.stat().st_dev != backing.stat().st_dev:
+            raise SafePathError(f"relocation requires the same filesystem: {description}")
+        if sys.platform.startswith("linux"):
+            try:
+                source_parent_mount = _linux_relocation_mount_id(source.parent)
+                source_mount = _linux_relocation_mount_id(source)
+                target_parent_mount = _linux_relocation_mount_id(backing)
+            except (OSError, SafePathError) as exc:
+                raise SafePathError(f"cannot determine relocation mount identity: {description} ({exc})") from exc
+            if source_mount != source_parent_mount or self.mounts.is_attachment(source):
+                raise SafePathError(f"relocation source is a mount point: {description}")
+            if source_parent_mount != target_parent_mount:
+                raise SafePathError(f"relocation requires the same Linux mount: {description}")
+
+    def _check_directory_handles(self, directory: Path) -> None:
+        """Preflight the existing ancestors destination_directory will need to open."""
+        if os.name != "posix" or not hasattr(os, "O_DIRECTORY") or not hasattr(os, "O_NOFOLLOW"):
+            return
+        current = self.root
+        for part in ("", *directory.relative_to(self.root).parts):
+            current /= part
+            backing = self.origin(current)
+            if backing is None:
+                continue
+            if backing not in self._opened_directories:
+                try:
+                    fd = os.open(backing, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    raise SafePathError(f"cannot open planned directory {rel(self.root, current)}: {exc.strerror}") from exc
+                os.close(fd)
+                self._opened_directories.add(backing)
+            if current != directory and not os.access(backing, os.X_OK):
+                raise SafePathError(f"cannot search planned directory {rel(self.root, current)}")
+
+    def _writable_parent(self, path: Path) -> Path:
+        # Missing parents will be created on their nearest existing ancestor.
+        self._check_directory_handles(path.parent)
+        for parent in path.parents:
+            backing = self.origin(parent)
+            if backing is not None and backing.exists():
+                if os.name == "posix" and not os.access(backing, os.W_OK | os.X_OK):
+                    raise SafePathError(f"parent is not writable for {rel(self.root, path)}")
+                return backing
+            if parent == self.root:
+                break
+        raise SafePathError(f"cannot locate destination parent for {rel(self.root, path)}")
+
+    def check_replace(self, path: Path, *, unlink: bool = False) -> None:
+        physical = self.origin(path)
+        if self._contains(self.parents, path):
+            raise SafePathError(f"replacement target is a directory: {rel(self.root, path)}")
+        self._writable_parent(path)
+        if physical is not None:
+            validate_destination(physical, self.root)
+            if self.mounts and self.mounts.is_attachment(physical):
+                raise SafePathError(f"replacement target is a mount point: {rel(self.root, path)}")
+            # destination_writer opens an existing leaf for writing before replacing it.
+            if not unlink and os.name == "posix" and physical.exists() and not os.access(physical, os.W_OK):
+                raise SafePathError(f"replacement target is not writable: {rel(self.root, path)}")
+
+    def check_skeleton(self, config_pair: tuple[str, str], relocation_report_path: Path | None = None,
+                       *, installed_files: Iterable[Path] = ()) -> None:
+        root = self.root
+        directories = self.parents.copy()
+        files = set(installed_files)
+        for name in ("docs", "records", "events", "bin", "migrations"):
+            target = root / ".aiwf" / name
+            physical = self.origin(target)
+            if physical is not None:
+                validate_destination(physical, root, directory=True)
+            if physical is None or not physical.exists():
+                self._writable_parent(target)
+            else:
+                self._check_directory_handles(target)
+            directories.add(target)
+        config = root / ".aiwf/config.yaml"
+        if config_pair[1] != "exists":
+            self.check_replace(config)
+            files.add(config)
+        event = root / ".aiwf/events/events.jsonl"
+        validate_destination(event, root)
+        if not event.exists():
+            self._writable_parent(event)
+            files.add(event)
+        if relocation_report_path is not None:
+            self.check_replace(relocation_report_path)
+            files.add(relocation_report_path)
+        for path in files:
+            directories.update(self._parents(path))
+
+        self.validate_final_layout(config_pair[0], files, directories)
+
+    def validate_final_layout(self, config_text: str, files: set[Path], directories: set[Path]) -> None:
+        root = self.root
+        mounts = self.mounts
+        nested = set(mounts.points) if mounts else set()
+        for move in self.moves:
+            carried = {p: suffix for p in nested if (suffix := self.suffix(p, move.source)) is not None}
+            nested.difference_update(carried)
+            nested.update(move.destination / suffix for suffix in carried.values())
+        try:
+            layout = _query_layout_settings(config_text, require_initialized=bool(mounts and mounts.subdirectory_ext4))
+        except (ValueError, SystemExit) as exc:
+            raise SafePathError(f"invalid final workflow configuration: {exc}") from exc
+        self._check_existing_history(layout, files)
+        records = root / layout.record_root
+        if mounts and mounts.subdirectory_ext4:
+            for point in sorted(nested):
+                if self.suffix(point, records) is not None:
+                    raise SafePathError(f"final records contain a separate mount: {rel(root, point)}")
+        device = root.stat().st_dev
+        for target, directory in ((root / ".aiwf/config.yaml", False), (records, True), (root / layout.event_log, False)):
+            current = root
+            for part in target.relative_to(root).parts:
+                current /= part
+                needs_dir = current != target or directory
+                if self._contains(nested, current):
+                    raise SafePathError(f"final workflow path crosses a mount: {rel(root, current)}")
+                if self._contains(files, current):
+                    if needs_dir or self._contains(directories, current):
+                        raise SafePathError(f"expected a directory in final workflow path: {rel(root, current)}")
+                    continue
+                if not needs_dir and self._contains(directories, current):
+                    raise SafePathError(f"expected a file in final workflow path: {rel(root, current)}")
+                physical = self.origin(current)
+                try:
+                    attrs = physical.lstat() if physical is not None else None
+                except FileNotFoundError:
+                    attrs = None
+                try:
+                    if attrs is not None:
+                        workflow_lock.verify_storage_component(attrs, device=device, mounted=False,
+                            expect_directory=needs_dir, is_owner=lambda: self._is_final_owner(current, files))
+                        if not needs_dir and stat.S_ISDIR(attrs.st_mode):
+                            raise SafePathError(f"expected a file in final workflow path: {rel(root, current)}")
+                    elif self._contains(directories, current) and self._is_final_owner(current, files):
+                        raise SafePathError(f"nested owner in final workflow path: {rel(root, current)}")
+                except workflow_lock.WorkflowLockError as exc:
+                    raise SafePathError(f"invalid final workflow path {rel(root, current)}: {exc.message}") from exc
+
+    def _check_existing_history(self, layout: AIWFLayoutConfig, files: set[Path]) -> None:
+        root = self.root
+        previous = load_aiwf_config(root).layout
+
+        def retained(source: Path, target: Path) -> bool:
+            backing = self.origin(target)
+            if backing is None or self._contains(files, target):
+                return False
+            return self.same_path(source, backing) or (backing.exists() and source.samefile(backing))
+
+        event = root / previous.event_log
+        if event.exists() and not retained(event, root / layout.event_log):
+            raise SafePathError(f"migration would detach or replace the configured event log: {rel(root, event)}")
+        records = root / previous.record_root
+        # Standard v1 docs/ changes writable roots. Its old dates stay readable
+        # in docs/ or move individually to the new records root.
+        if previous.record_root == layout.record_root and records.exists() and not retained(records, records):
+            raise SafePathError(f"migration would detach the configured records root: {rel(root, records)}")
+
+        readable = [root / name for name in layout.readable_records_roots]
+        for move in self.moves:
+            for name in previous.readable_records_roots:
+                suffix = self.suffix(move.source, root / name)
+                if suffix and suffix.parts and AI_DATE_RE.fullmatch(suffix.parts[0]):
+                    if not any(retained(move.source, directory / suffix) for directory in readable):
+                        raise SafePathError(f"migration would detach existing records: {rel(root, move.source)}")
+
+        # Only inspect scheduled writes inside dated record directories. There
+        # is no need to traverse the project's history or unrelated archives.
+        for target in sorted(files):
+            for directory in readable:
+                suffix = self.suffix(target, directory)
+                if not suffix or not suffix.parts or not AI_DATE_RE.fullmatch(suffix.parts[0].lower()):
+                    continue
+                day = directory / suffix.parts[0]
+                backing = self.origin(target)
+                original_day = self.origin(day)
+                if backing is None or not backing.exists() or original_day is None or not original_day.is_dir():
+                    continue
+                # query list enumerates actual names. A directory spelled
+                # AI_YYYYMMDD is project data even on a case-insensitive volume.
+                with os.scandir(original_day.parent) as siblings:
+                    is_record_day = any(child.name == suffix.parts[0].lower() for child in siblings)
+                if is_record_day and self.same_path(day, directory / suffix.parts[0].lower()):
+                    raise SafePathError(f"upgrade would replace existing records: {rel(root, target)}")
+
+    def _is_final_owner(self, path: Path, files: set[Path]) -> bool:
+        for name in (".aiwf/config.yaml", ".aiwf/bin/ai_workflow.py"):
+            marker = path / name
+            backing = self.origin(marker)
+            if self._contains(files, marker) or (backing is not None and workflow_lock.path_exists(self.root, backing)):
+                return True
+        return False
 
 
 def relocate_command(root: Path, dry_run: bool, *, legacy_docs: bool = False) -> int:
@@ -2242,12 +2575,16 @@ def relocate_command(root: Path, dry_run: bool, *, legacy_docs: bool = False) ->
         _print_diagnostics(_relocation_conflict_diagnostics(root, conflicts))
         return 2
 
-    _validate_relocation_entries(root, entries)
-    if not dry_run:
-        require_destination_handles()
+    plan = RelocationPlan(root, entries)
+    config_pair = _prepare_aiwf_config(root)
+    plan.check_skeleton(config_pair, report_path)
+    return _run_relocation(plan, report_path, config_pair, dry_run=dry_run, legacy_docs=legacy_docs)
 
+
+def _relocation_actions(plan: RelocationPlan, dry_run: bool) -> list[dict[str, Any]]:
+    root = plan.root
     action_entries: list[dict[str, Any]] = []
-    for entry in entries:
+    for entry in plan.entries:
         source_rel = rel(root, entry.source)
         destination_rel = rel(root, entry.destination)
         action = "missing"
@@ -2256,18 +2593,7 @@ def relocate_command(root: Path, dry_run: bool, *, legacy_docs: bool = False) ->
             action = "skipped"
             message = "destination already exists"
         elif entry.exists:
-            if dry_run:
-                action = "would_move"
-            else:
-                with destination_directory(entry.source.parent, root) as source_dir, destination_directory(
-                    entry.destination.parent, root, create=True
-                ) as target_dir:
-                    validate_destination(entry.destination, root, directory=entry.source.is_dir())
-                    if entry.destination.exists():
-                        raise SafePathError(f"relocation destination already exists: {entry.destination}")
-                    os.rename(entry.source.name, entry.destination.name,
-                              src_dir_fd=source_dir, dst_dir_fd=target_dir)
-                action = "moved"
+            action = "would_move" if dry_run else "moved"
         elif entry.destination_exists:
             action = "already_present"
             message = "already relocated"
@@ -2282,7 +2608,13 @@ def relocate_command(root: Path, dry_run: bool, *, legacy_docs: bool = False) ->
                 "classification": entry.classification,
             }
         )
+    return action_entries
 
+
+def _run_relocation(plan: RelocationPlan, report_path: Path, config_pair: tuple[str, str], *,
+                    dry_run: bool, legacy_docs: bool, report_text: str | None = None) -> int:
+    root = plan.root
+    action_entries = _relocation_actions(plan, dry_run)
     if dry_run:
         print("[INFO] AIWF-RELOCATE-DRY-RUN")
         if not legacy_docs:
@@ -2301,10 +2633,22 @@ def relocate_command(root: Path, dry_run: bool, *, legacy_docs: bool = False) ->
             print("- None")
         return 0
 
+    require_destination_handles()
+    for entry in plan.moves:
+        with destination_directory(entry.source.parent, root) as source_dir, destination_directory(
+            entry.destination.parent, root, create=True
+        ) as target_dir:
+            validate_destination(entry.destination, root, directory=entry.source.is_dir())
+            if entry.destination.exists():
+                raise SafePathError(f"relocation destination already exists: {entry.destination}")
+            os.rename(entry.source.name, entry.destination.name, src_dir_fd=source_dir, dst_dir_fd=target_dir)
+
     config_path = root / ".aiwf/config.yaml"
     event_log_path = root / ".aiwf/events/events.jsonl"
-    config_action, event_log_action = _ensure_aiwf_upgrade_skeleton(root)
-    report_text = _relocation_report_text(root, entries=action_entries, config_action=config_action, event_log_action=event_log_action, dry_run=False)
+    config_action, event_log_action = _ensure_aiwf_upgrade_skeleton(root, config_pair)
+    if report_text is None:
+        report_text = _relocation_report_text(root, entries=action_entries, config_action=config_action,
+                                              event_log_action=event_log_action, dry_run=False)
     with destination_writer(report_path, root) as output:
         output.write(report_text.encode("utf-8"))
 
@@ -2501,16 +2845,16 @@ def _managed_package_files(source_root: Path, source_rel: str) -> Iterable[Path]
         yield member
 
 
-def _upgrade_target_content_gaps(root: Path, source_root: Path) -> list[str]:
+def _upgrade_target_content_gaps(root: Path, source_root: Path, members: Mapping[str, Sequence[Path]]) -> list[str]:
     gaps: list[str] = []
-    for source_rel, _ in UPGRADE_COPY_SPECS.values():
-        for member in _managed_package_files(source_root, source_rel):
+    for group, files in members.items():
+        for member in files:
             relative = member.relative_to(source_root)
             destination = root / relative
-            reject_symlink_components(destination, root)
+            validate_destination(destination, root)
             if (
                 not destination.is_file()
-                or (source_rel == "aiwf" and not os.access(destination, os.X_OK))
+                or (group == "aiwf" and not os.access(destination, os.X_OK))
                 or compute_sha256(member) != compute_sha256(destination)
             ):
                 gaps.append(relative.as_posix())
@@ -2578,14 +2922,14 @@ def _upgrade_source_info(source_root: Path) -> dict[str, Any]:
     }
 
 
-def _ensure_aiwf_upgrade_skeleton(root: Path) -> tuple[str, str]:
+def _ensure_aiwf_upgrade_skeleton(root: Path, config_pair: tuple[str, str]) -> tuple[str, str]:
     aiwf_root = root / ".aiwf"
     for name in ("docs", "records", "events", "bin", "migrations"):
         with destination_directory(aiwf_root / name, root, create=True):
             pass
 
     config_path = aiwf_root / "config.yaml"
-    config_text, config_action = _prepare_aiwf_config(root)
+    config_text, config_action = config_pair
     if config_action != "exists":
         with destination_writer(config_path, root) as output:
             output.write(config_text.encode("utf-8"))
@@ -2604,21 +2948,43 @@ def _ensure_aiwf_upgrade_skeleton(root: Path) -> tuple[str, str]:
     return config_action, event_log_action
 
 
-def _copy_upgrade_artifacts(source_root: Path, target_root: Path, update_plan: Sequence[str]) -> list[str]:
-    copied: list[str] = []
-    files: list[Path] = []
-    for plan_item in update_plan:
-        source_rel, installed_label = UPGRADE_COPY_SPECS[plan_item]
-        if source_root == target_root:
-            continue
-        files.extend(_managed_package_files(source_root, source_rel))
-        copied.append(installed_label)
+def _copy_upgrade_artifacts(source_root: Path, target_root: Path, files: Sequence[Path]) -> None:
     # A restarted process must see the new Runtime only after its dependencies.
     runtime = source_root / ".aiwf/bin/ai_workflow.py"
     for source in sorted(files, key=lambda path: path == runtime):
         destination = target_root / source.relative_to(source_root)
         safe_copy_file_no_symlink(source, destination, source_root, target_root)
-    return copied
+
+
+def _check_upgrade_event_log(plan: RelocationPlan, config_text: str, targets: Sequence[Path]) -> None:
+    layout = _query_layout_settings(config_text, require_initialized=False)
+    event_log = plan.root / layout.event_log
+    event_origin = plan.origin(event_log)
+    try:
+        event_stat = event_origin.lstat() if event_origin is not None else None
+    except FileNotFoundError:
+        event_stat = None
+    for target in targets:
+        # A managed file or a report endpoint can be the project's event log.
+        # Compare existing identities as well as names for case-insensitive aliases.
+        same_log = plan.same_path(target, event_log)
+        backing = plan.origin(target)
+        if not same_log and event_stat is not None and backing is not None:
+            try:
+                same_log = os.path.samestat(event_stat, backing.lstat())
+            except FileNotFoundError:
+                pass
+        if same_log:
+            raise SafePathError(f"upgrade would replace the configured event log: {rel(plan.root, event_log)}")
+
+
+def _check_upgrade_payload(plan: RelocationPlan, targets: Sequence[Path]) -> None:
+    for target in targets:
+        plan.check_replace(target)
+        if target == plan.root / "aiwf" and sys.platform.startswith("linux"):
+            # destination_writer stages the new launcher beside its final name.
+            if os.statvfs(target.parent).f_flag & os.ST_NOEXEC:
+                raise SafePathError("cannot install executable aiwf: target filesystem is mounted noexec")
 
 
 def _install_source_rel(source_root: Path, path: Path) -> str:
@@ -3050,6 +3416,58 @@ def _upgrade_report_text(
     return "\n".join(lines) + "\n"
 
 
+def _read_upgrade_intent(path: Path, signature: str, *, migrating: bool) -> tuple[str, str | None, dict]:
+    saved_signature, _, body = path.read_text(encoding="utf-8").partition("\n")
+    if saved_signature != signature:
+        raise SafePathError("pending upgrade requires the original source package and migration options; inspect .aiwf/migrations")
+    relocation_report = None
+    moves = {}
+    if migrating:
+        if body.startswith("# AIWF Upgrade Report\n"):
+            raise SafePathError(
+                "legacy pending upgrade did not save its relocation report intent; preserve .aiwf/migrations "
+                "and restore the pre-upgrade backup before retrying migration"
+            )
+        try:
+            saved = json.loads(body)
+            if saved["version"] != 1 or saved["pending_name"] != path.name:
+                raise ValueError
+            body, relocation_report, moves = saved["upgrade_report"], saved["relocation_report"], saved["moves"]
+            if not isinstance(relocation_report, str) or not relocation_report.startswith("# AIWF Repo Boundary Relocation Report\n"):
+                raise ValueError
+            if not isinstance(moves, dict):
+                raise ValueError
+            for entry in moves.values():
+                if not isinstance(entry, list) or len(entry) != 3:
+                    raise ValueError
+                destination, device, inode = entry
+                if not isinstance(destination, str) or type(device) is not int or type(inode) is not int:
+                    raise ValueError
+        except (ValueError, KeyError, TypeError) as exc:
+            raise SafePathError("invalid pending upgrade relocation evidence; inspect .aiwf/migrations") from exc
+    if not isinstance(body, str) or not body.startswith("# AIWF Upgrade Report\n") or not body.endswith("- PENDING\n"):
+        raise SafePathError("invalid pending upgrade report; inspect .aiwf/migrations")
+    return body, relocation_report, moves
+
+
+def _verify_pending_relocation(plan: RelocationPlan, saved_moves: dict, *, report_exists: bool) -> None:
+    # A rename preserves the file identity. Once the report is committed,
+    # installing managed documentation can legitimately replace those files.
+    observed = {rel(plan.root, entry.source): entry for entry in plan.entries}
+    for move in plan.moves:
+        if report_exists or rel(plan.root, move.source) not in saved_moves:
+            raise SafePathError(f"pending relocation conflicts with a new move: {rel(plan.root, move.source)}")
+    for source, (destination, device, inode) in saved_moves.items():
+        entry = observed.get(source)
+        if entry is None or rel(plan.root, entry.destination) != destination:
+            raise SafePathError(f"pending relocation lost its original source or destination: {source} -> {destination}")
+        if not report_exists:
+            current = entry.source if entry.exists else entry.destination
+            info = current.lstat()
+            if (info.st_dev, info.st_ino) != (device, inode):
+                raise SafePathError(f"pending relocation conflicts with replaced path: {rel(plan.root, current)}")
+
+
 def upgrade_command(
     root: Path,
     source: str,
@@ -3062,23 +3480,20 @@ def upgrade_command(
     source_root = Path(source).expanduser().resolve()
     blockers = _upgrade_validate_source(source_root)
     report_path = _migration_report_path(root, "upgrade")
+    members: dict[str, list[Path]] = {}
     try:
         _validate_skeleton_destinations(root, report_path)
         if migrate_legacy_docs and not no_relocate:
             validate_destination(root / "docs", root, directory=True)
             moves = _candidate_legacy_docs_relocation_paths(root)
-            _validate_relocation_entries(root, moves)
         else:
             moves = []
         if not blockers:
-            for source_rel, _ in UPGRADE_COPY_SPECS.values():
-                for source_file in _managed_package_files(source_root, source_rel):
-                    destination = root / source_file.relative_to(source_root)
-                    validate_destination(destination, root)
-                    # A legacy directory moved in this apply becomes a payload parent.
-                    for entry in moves:
-                        if entry.classification == "relocatable" and destination.is_relative_to(entry.destination):
-                            validate_destination(entry.source / destination.relative_to(entry.destination), root)
+            members = {group: sorted(_managed_package_files(source_root, source_rel))
+                       for group, (source_rel, _) in UPGRADE_COPY_SPECS.items()}
+            target_gaps = _upgrade_target_content_gaps(root, source_root, members)
+        else:
+            target_gaps = []
     except (OSError, SafePathError) as exc:
         print(f"[ERROR] AIWF upgrade destination preflight failed: {exc}")
         return 2
@@ -3091,29 +3506,28 @@ def upgrade_command(
         report_path = pending[0].with_suffix(".md")
     pending_path = report_path.with_suffix(".pending")
     original_report = None
+    original_relocation = None
+    original_moves = {}
+    migrating = migrate_legacy_docs and not no_relocate
     signature = ""
     if not blockers:
         validate_destination(pending_path, root)
         validate_destination(report_path, root)
         signature = json.dumps([no_relocate, migrate_legacy_docs, [
             (p.relative_to(source_root).as_posix(), compute_sha256(p))
-            for folder, _ in UPGRADE_COPY_SPECS.values() for p in sorted(_managed_package_files(source_root, folder))
+            for files in members.values() for p in files
         ]], separators=(",", ":"))
         signature = hashlib.sha256(signature.encode()).hexdigest()
         if pending:
-            saved_signature, _, original_report = pending_path.read_text(encoding="utf-8").partition("\n")
-            if (saved_signature != signature or not original_report.startswith("# AIWF Upgrade Report\n")
-                    or not original_report.endswith("- PENDING\n")):
-                blockers.append("pending upgrade requires the original source package and migration options; inspect .aiwf/migrations")
+            try:
+                original_report, original_relocation, original_moves = _read_upgrade_intent(
+                    pending_path, signature, migrating=migrating,
+                )
+            except (OSError, ValueError) as exc:
+                blockers.append(str(exc))
     current_info = _upgrade_current_info(root)
     source_info = _upgrade_source_info_unknown() if blockers else _upgrade_source_info(source_root)
     target_records = _upgraded_record_root(load_aiwf_config(root).layout)
-    target_gaps: list[str] = []
-    if not blockers:
-        try:
-            target_gaps = _upgrade_target_content_gaps(root, source_root)
-        except (OSError, SafePathError) as exc:
-            blockers.append(f"cannot verify managed package contents: {exc}")
     relocation_entries = [
         entry
         for entry in moves
@@ -3141,6 +3555,10 @@ def upgrade_command(
         relocation_required=relocation_required,
         target_gaps=target_gaps,
     )
+    # A package may drive maintenance on its own checkout. It already owns
+    # those files there, so no payload replacement is scheduled in that case.
+    if source_root == root:
+        update_plan = []
     warnings = []
     if pending:
         warnings.append(f"pending upgrade report: {rel(root, pending_path)}; repeat --apply to finish recording the verified upgrade")
@@ -3196,6 +3614,78 @@ def upgrade_command(
         _print_diagnostics(_relocation_conflict_diagnostics(root, relocation_conflicts))
         print("[ERROR] AIWF upgrade blocked by relocation conflicts.")
         return 2
+
+    if upgrade_required:
+        try:
+            plan = RelocationPlan(root, moves)
+            if any(plan.suffix(source_root, entry.source) is not None for entry in relocation_entries):
+                raise SafePathError("the upgrade source package would move during legacy relocation")
+            config_pair = _prepare_aiwf_config(root)
+            payload = [member for group in update_plan for member in members[group]]
+            targets = tuple(root / member.relative_to(source_root) for member in payload)
+            relocation_report = None
+            write_relocation = False
+            if migrating:
+                name = report_path.name.removesuffix("_upgrade.md") + "_repo_boundary_relocation.md"
+                relocation_report = report_path.with_name(name)
+                validate_destination(relocation_report, root)
+                existing = relocation_report.exists()
+                if pending:
+                    _verify_pending_relocation(plan, original_moves, report_exists=existing)
+                else:
+                    event = root / ".aiwf/events/events.jsonl"
+                    original_relocation = _relocation_report_text(
+                        root, entries=_relocation_actions(plan, False), config_action=config_pair[1],
+                        event_log_action="exists" if event.exists() else "created", dry_run=False,
+                    )
+                    for move in plan.moves:
+                        info = move.source.lstat()
+                        original_moves[rel(root, move.source)] = [rel(root, move.destination), info.st_dev, info.st_ino]
+                if existing and (not pending or relocation_report.read_bytes() != original_relocation.encode("utf-8")):
+                    raise SafePathError(f"existing relocation report conflicts with planned evidence: {rel(root, relocation_report)}")
+                write_relocation = not existing
+                if pending and write_relocation:
+                    warnings.append(f"pending relocation report: {rel(root, relocation_report)}")
+            # A retry can reach this point after every artifact and the PASS
+            # report have been installed, with only the pending unlink left.
+            skeleton = (not pending or package_update_required or relocation_required or bool(payload)
+                        or not (root / ".aiwf/events/events.jsonl").is_file()
+                        or any(not (root / ".aiwf" / name).is_dir()
+                               for name in ("docs", "records", "events", "bin", "migrations")))
+            if skeleton:
+                plan.check_skeleton(config_pair, relocation_report if write_relocation else None,
+                                    installed_files=(*targets, report_path))
+            elif write_relocation:
+                plan.check_replace(relocation_report)
+            _check_upgrade_payload(plan, targets)
+            endpoints = [pending_path, report_path]
+            if relocation_report is not None:
+                endpoints.append(relocation_report)
+            _check_upgrade_event_log(plan, config_pair[0], (*targets, *endpoints))
+            plan.check_replace(pending_path, unlink=bool(pending))
+            if original_report is None:
+                config_note = config_pair[1]
+                if no_relocate:
+                    config_note += " (legacy layout preserved)"
+                elif not migrate_legacy_docs:
+                    config_note += " (legacy docs migration disabled)"
+                original_report = _upgrade_report_text(
+                    source_root=source_root, target_root=root, source_info=source_info, current_info=current_info,
+                    copied=[UPGRADE_COPY_SPECS[group][1] for group in update_plan], preserved=UPGRADE_PRESERVED_PATHS,
+                    relocated=[f"{entry.label}: {rel(root, entry.source)} -> {rel(root, entry.destination)}"
+                               for entry in relocation_entries], config_action=config_note, warnings=warnings,
+                    validation_result="PENDING",
+                )
+            report_text = original_report.removesuffix("- PENDING\n") + "- PASS\n"
+            report_exists = report_path.exists()
+            if report_exists:
+                if not pending or report_path.read_bytes() != report_text.encode("utf-8"):
+                    raise SafePathError(f"existing upgrade report conflicts with planned evidence: {rel(root, report_path)}")
+            else:
+                plan.check_replace(report_path)
+        except (OSError, SafePathError) as exc:
+            print(f"[ERROR] AIWF upgrade destination preflight failed: {exc}")
+            return 2
 
     if check or dry_run:
         label = "CHECK" if check else "DRY-RUN"
@@ -3267,31 +3757,29 @@ def upgrade_command(
         return 0
 
     require_destination_handles()
-    if original_report is None:
-        config_note = _prepare_aiwf_config(root)[1]
-        if no_relocate:
-            config_note += " (legacy layout preserved)"
-        elif not migrate_legacy_docs:
-            config_note += " (legacy docs migration disabled)"
-        original_report = _upgrade_report_text(
-            source_root=source_root, target_root=root, source_info=source_info, current_info=current_info,
-            copied=[UPGRADE_COPY_SPECS[item][1] for item in update_plan], preserved=UPGRADE_PRESERVED_PATHS,
-            relocated=[f"{entry.label}: {rel(root, entry.source)} -> {rel(root, entry.destination)}"
-                       for entry in relocation_entries], config_action=config_note, warnings=warnings,
-            validation_result="PENDING",
-        )
+    if not pending:
+        body = original_report
+        if migrating:
+            body = json.dumps({
+                "version": 1, "pending_name": pending_path.name, "upgrade_report": original_report,
+                "relocation_report": original_relocation, "moves": original_moves,
+            }, separators=(",", ":"))
         with destination_writer(pending_path, root) as output:
-            output.write((signature + "\n" + original_report).encode("utf-8"))
-    if no_relocate or not migrate_legacy_docs:
-        _ensure_aiwf_upgrade_skeleton(root)
-    else:
-        relocate_rc = relocate_command(root, dry_run=False, legacy_docs=True)
+            output.write((signature + "\n" + body).encode("utf-8"))
+    if skeleton and write_relocation:
+        relocate_rc = _run_relocation(plan, relocation_report, config_pair, dry_run=False, legacy_docs=True,
+                                      report_text=original_relocation)
         if relocate_rc != 0:
             return relocate_rc
+    elif skeleton:
+        _ensure_aiwf_upgrade_skeleton(root, config_pair)
+    elif write_relocation:
+        with destination_writer(relocation_report, root) as output:
+            output.write(original_relocation.encode("utf-8"))
 
-    copied = _copy_upgrade_artifacts(source_root, root, update_plan)
+    _copy_upgrade_artifacts(source_root, root, payload)
     try:
-        remaining = _upgrade_target_content_gaps(root, source_root)
+        remaining = _upgrade_target_content_gaps(root, source_root, members)
     except (OSError, SafePathError) as exc:
         print(f"[ERROR] Could not verify the upgraded package: {exc}")
         return 2
@@ -3300,18 +3788,23 @@ def upgrade_command(
         for path in remaining:
             print(f"  - {path}")
         return 2
-    report_text = original_report.removesuffix("- PENDING\n") + "- PASS\n"
-    if report_path.exists() and report_path.read_text(encoding="utf-8") != report_text:
-        raise ValueError(f"Existing upgrade report conflicts with pending evidence: {rel(root, report_path)}")
-    with destination_writer(report_path, root) as output:
-        output.write(report_text.encode("utf-8"))
+    if relocation_report is not None:
+        validate_destination(relocation_report, root)
+        if not relocation_report.is_file() or relocation_report.read_bytes() != original_relocation.encode("utf-8"):
+            raise SafePathError(f"relocation report conflicts with pending evidence: {rel(root, relocation_report)}")
+    if report_exists or report_path.exists():
+        if not report_path.is_file() or report_path.read_bytes() != report_text.encode("utf-8"):
+            raise ValueError(f"Existing upgrade report conflicts with pending evidence: {rel(root, report_path)}")
+    else:
+        with destination_writer(report_path, root) as output:
+            output.write(report_text.encode("utf-8"))
     with destination_directory(pending_path.parent, root) as parent:
         os.unlink(pending_path.name, dir_fd=parent)
 
     print("[INFO] AIWF-UPGRADE-OK")
     print(f"Report: {rel(root, report_path)}")
-    for path in copied:
-        print(f"- installed {path}")
+    for group in update_plan:
+        print(f"- installed {UPGRADE_COPY_SPECS[group][1]}")
     if relocation_entries:
         print(f"- relocated {len(relocation_entries)} legacy paths")
     if warnings:
@@ -6411,6 +6904,16 @@ def backfill(root: Path, raw_target: str, date: Optional[str], update_existing: 
         _print_diagnostics([make_diagnostic("AIWF-BACKFILL-NOOP", rel(root, selected))])
         return 0
 
+    decision_path = None
+    if selected_state != "same_identity" and not no_decision:
+        # Keep the configured pathname lexical until ownership and the complete
+        # create-only destination have been checked, before either record write.
+        docs_root = root / load_aiwf_config(root).layout.docs_root
+        decision_path = docs_root / "knowledge/decisions/v11_backfill_preserve_historical_structure.md"
+        if workflow_lock.participating():
+            workflow_lock.verify_path(root, decision_path)
+        _preflight_workflow_files(root, decision_path, create_only=True)
+
     summary = read_existing_summary(target) or "No existing summary file was found. Fill manually if needed."
     historical_task = f"""# Backfill: {title}
 
@@ -6544,8 +7047,7 @@ You are an AI workflow backfill agent.
             if not _backfill_index_contains(index_path, current):
                 results.append(append_index(current.parent / "index.md", f"- `{current_task_id}` `{current.name}` | scope: backfill | status: generated | note: original `{target_rel}` -> selected `{selected_rel}`"))
 
-    if selected_state != "same_identity" and not no_decision:
-        decision_path = get_aiwf_docs_root(root) / "knowledge" / "decisions" / "v11_backfill_preserve_historical_structure.md"
+    if decision_path is not None:
         decision = f"""# Decision: Preserve historical structure during v1.1 backfill
 
 ## Decision
@@ -6717,11 +7219,16 @@ def check_repo(root: Path, strict: bool) -> int:
         for task_dir in sorted(p for p in ai_dir.iterdir() if p.is_dir() and TASK_DIR_RE.match(p.name)):
             findings.extend(check_task_dir(root, task_dir, v11_missing_is_fail=False))
 
-    knowledge = get_aiwf_docs_root(root) / "knowledge"
-    if knowledge.exists():
-        for sub in ["patterns", "bugs", "decisions"]:
-            p = knowledge / sub
-            findings.append(Finding("PASS" if p.exists() else "WARN", rel(root, p), "knowledge category exists" if p.exists() else "knowledge category missing"))
+    knowledge = root / load_aiwf_config(root).layout.docs_root / "knowledge"
+    categories = [knowledge / sub for sub in ("patterns", "bugs", "decisions")]
+    if workflow_lock.on_subdirectory_mount():
+        for path in (knowledge, *categories):
+            workflow_lock.verify_path(root, path, directory=True)
+    if workflow_lock.path_exists(root, knowledge):
+        for path in categories:
+            exists = workflow_lock.path_exists(root, path)
+            findings.append(Finding("PASS" if exists else "WARN", rel(root, path),
+                                    "knowledge category exists" if exists else "knowledge category missing"))
     else:
         findings.append(Finding("WARN", rel(root, knowledge), "knowledge directory missing"))
 
@@ -10884,38 +11391,54 @@ def emit_query_result(operation: str, rc: int, result: Optional[dict], *, code: 
     return rc
 
 
-def _query_path(root: Path, raw: str, *, directory: bool = False) -> Path:
+def _canonical_relative_path(raw: str) -> Path:
     path = Path(raw)
     if (not raw or path.is_absolute() or raw != path.as_posix() or raw == "."
             or ".." in path.parts or "\\" in raw or ":" in raw):
         raise ValueError("Expected a canonical repository-relative path.")
-    target = root / path
-    reject_symlink_components(target, root)
-    if workflow_lock.participating():
-        workflow_lock.verify_path(root, target)
+    return path
+
+
+def _query_path(root: Path, raw: str, *, directory: bool = False) -> Path:
+    target = root / _canonical_relative_path(raw)
     try:
-        mode = target.lstat().st_mode
-    except FileNotFoundError:
-        return target
+        reject_symlink_components(target, root)
+        if workflow_lock.participating():
+            workflow_lock.verify_path(root, target)
+        try:
+            mode = target.lstat().st_mode
+        except FileNotFoundError:
+            return target
+    except PermissionError as exc:
+        if workflow_lock.participating():
+            raise workflow_lock.storage_permission_error(root, target) from exc
+        raise
     if not (stat.S_ISDIR(mode) if directory else stat.S_ISREG(mode)):
         raise ValueError("Unexpected file type for a query input.")
     return target
 
 
-def _query_layout(root: Path) -> AIWFLayoutConfig:
-    config = _query_path(root, ".aiwf/config.yaml")
+def _query_layout_settings(text: str, *, require_initialized: bool) -> AIWFLayoutConfig:
     # Reject noncanonical paths before the legacy loader normalizes the spelling.
+    raw = _parse_aiwf_layout_config(text, require_unique=require_initialized)
+    if require_initialized and (not raw or int(raw.get("aiwf_layout_version", "1")) not in {1, 2}):
+        raise ValueError("A supported workflow layout configuration is required.")
+    for key in ("records_root", "record_root", "docs_root", "event_log"):
+        if key in raw:
+            _canonical_relative_path(raw[key])
+    return _config_from_layout_settings(raw).layout
+
+
+def _query_layout(root: Path, *, require_initialized: bool = False) -> AIWFLayoutConfig:
+    config = _query_path(root, ".aiwf/config.yaml")
     if config.exists():
-        raw = _parse_aiwf_layout_config(config.read_text(encoding="utf-8"))
-        for key in ("records_root", "record_root", "docs_root", "event_log"):
-            if key in raw:
-                _query_path(root, raw[key], directory=key != "event_log")
-    layout = load_aiwf_config(root).layout
+        layout = _query_layout_settings(config.read_text(encoding="utf-8"), require_initialized=require_initialized)
+    elif require_initialized:
+        raise ValueError("An initialized workflow root requires a layout configuration.")
+    else:
+        layout = default_aiwf_layout_config()
     _query_path(root, layout.record_root, directory=True)
     _query_path(root, layout.event_log)
-    if workflow_lock.participating():
-        workflow_lock.verify_path(root, root / layout.record_root)
-        workflow_lock.verify_path(root, root / layout.event_log)
     return layout
 
 
@@ -11002,8 +11525,7 @@ def query_command(root: Path, operation: str, raw_target: Optional[str], finaliz
         if operation == "context":
             if raw_target is not None:
                 raise ValueError("Context does not accept a task path.")
-            installed = _query_path(root, ".aiwf/bin/ai_workflow.py")
-            if installed != Path(__file__).resolve():
+            if not workflow_lock.same_runtime_installation(root, Path(__file__)):
                 raise ValueError("The executing runtime does not belong to this repository.")
             helper = _query_path(root, ".aiwf/bin/guidance.py")
             guidance = (helper.is_file() and importlib.util.find_spec("yaml") is not None
@@ -11090,8 +11612,7 @@ def _single_line_metadata(text: str) -> bool:
 
 def _mutation_inputs(root, args):
     layout = _query_layout(root)
-    installed = _query_path(root, ".aiwf/bin/ai_workflow.py")
-    if installed != Path(__file__).resolve():
+    if not workflow_lock.same_runtime_installation(root, Path(__file__)):
         raise ValueError("Use the runtime installed in the bound repository.")
     # Event writers load project configuration and the selected metadata profile.
     for name in (".env", ".aiwf/metadata.current", ".aiwf/metadata.local.env"):
@@ -11711,7 +12232,8 @@ def _locked_dispatch(args, root: Path) -> int:
     buffered = io.StringIO() if command == "mutate" else None
     try:
         with workflow_lock.workflow_lock(root, writer=writer, operation=operation, target=target,
-                                         allow_unlocked_observation=command in _LEGACY_OBSERVATIONS):
+                                         allow_unlocked_observation=command in _LEGACY_OBSERVATIONS,
+                                         read_layout=_query_layout):
             if command == "mutate" and not workflow_lock.mutation_root_writable(root):
                 raise workflow_lock.marker_permission_error()
             if command not in {"query", "mutate"}:

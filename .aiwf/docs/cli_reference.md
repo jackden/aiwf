@@ -97,15 +97,47 @@ returns `AIWF-LOCK-BUSY`. The kernel releases the lock when a process
 exits. Readers create no lock file. The same process can reuse its existing
 lease for the same root, without upgrading a shared lease to exclusive.
 
-Use private, local, single-owner storage. The Darwin implementation checks
-for APFS or HFS. Linux checks mount information for a local ext2/3/4, XFS,
-Btrfs, tmpfs or overlay mount with its own filesystem root. The mounted
-backing store must be local to a single machine. Conflicting repo ownership,
-cross-mounted storage, symlinked or multiply linked write targets, and
-unrecognized storage prevent governed writes, structured queries, readiness
-checks and finalize previews. An explicit legacy `--repo-root` inside an
-existing AIWF project needs its own installation or layout configuration
-and disjoint storage. Native Windows has no qualified lock backend.
+Use private storage local to one machine. On Darwin, Core qualifies APFS
+and HFS. On Linux, a mount exposing its filesystem root can use ext2, ext3,
+ext4, XFS, Btrfs, tmpfs or overlay. Linux also qualifies a local **ext4
+directory bind mount** when it exposes the complete initialized workflow
+root. The repository can be at the mount point or inside a mounted workspace.
+Its `.aiwf/config.yaml` must describe a valid layout, and its configured
+records and events must belong to that root. Core checks the paths to the
+config, writable records root and global event log. It also checks for mounts
+anywhere below that records root. All writers must see the same complete
+storage for the duration of their operations. A process can inspect mounts
+only in its own namespace. [Container setup](adoption_guide.md#using-a-workflow-root-in-a-linux-container)
+
+For structured context and mutations, the launcher and `--repo-root` can
+use different paths to the same complete installation. Both paths must
+identify the same repository directory and Runtime file and expose the
+Runtime tree from that installation. A separate documentation mount can
+coexist with records-only commands when the configured records and events
+belong to the repository. When backfill processes its optional decision
+document, it checks the destination before writing records and preserves
+an existing file owned by the repository.
+
+Conflicting owners, separate mounts in workflow storage, symlinks and
+multiply linked write targets prevent governed writes and structured reads.
+A legacy `--repo-root` without a config cannot establish ownership on an
+ext4 directory bind. Other subdirectory mounts, including XFS binds and
+Btrfs subvolumes, remain unqualified. NFS, CIFS and native Windows have
+no qualified writer backend.
+
+`AIWF-LOCK-UNSUPPORTED` includes a reason in the diagnostic message.
+
+| Reason | What to check |
+| --- | --- |
+| `unsupported_filesystem` | Check the filesystem type seen by the calling process. |
+| `unqualified_mount` | Check the filesystem root and whether the effective mount can be identified through procfs. |
+| `ambiguous_storage_owner` | Check that the selected repository has its own valid layout and disjoint workflow storage. |
+| `nested_storage_mount` | Look for a separate mount on or inside the configured storage paths. |
+| `unsafe_storage_path` | Confirm each parent is a directory. Check for symlinks, unexpected file types or files with more than one hard link. |
+| `storage_permission_denied` | The Runtime could not inspect the reported path. Check directory search permissions for the account running the command. |
+| `marker_permission_denied` | The writer needs write and search access to the repository root to manage its recovery marker. |
+| `lock_unavailable` | Check whether the runtime process can open and lock the repository directory. |
+
 Where the platform or filesystem lacks a qualified backend, the legacy
 `list`, `inspect`, `next-id`, `report`, `export-json`, `export-experiment`,
 `guard --pre-edit` and text Guidance commands can produce an unconfirmed
