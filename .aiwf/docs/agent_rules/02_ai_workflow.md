@@ -64,8 +64,8 @@ Task body may be edited by the agent. Front matter is tool-owned workflow metada
 
 - Do not use `owner` or `reviewer` as a shortcut for tool/provider/model provenance.
 - Normal AI-generated task metadata should keep neutral workflow roles such as `owner: "ai-agent"` and `reviewer: "human"`.
-- Profiles and legacy env metadata describe configured context. Event-level `actor_identity` observations carry execution provenance; configured values must not be promoted to execution observations.
-- Unknown/conflicting identity is valid and does not add closure blockers. Identity evidence is not review decision authority or authenticated model identity.
+- Use profiles for optional command event logging. Model identity needs no setup or self-report. AIWF can record optional event-level observations when an integration or caller supplies them.
+- Interpret each claim using the source on its observation. Historical configuration carries unverified context. Unknown or conflicting identity is valid. Review and finalize use their existing authority and readiness evidence.
 - Historical finalized records may keep older values; do not mass-migrate or rewrite them as part of unrelated work.
 
 ## Source Record Boundary
@@ -167,14 +167,10 @@ review decision authority and actor identity sections.
 - Use `./aiwf inspect --path <task_dir>` to distinguish historical closure from
   current effective state; do not infer current state from finalized prose
   alone when a correction artifact is present.
-- The current workflow semantics are defined by Protocol `v1.7.10`; post-finalization
-  correction remains additive and separate from review authority evidence.
+- The current workflow semantics are defined by Protocol `v1.7.11` and
+  post-finalization correction remains additive.
 
-## v1.7.15 Scope Note
-
-- AIWF remains evidence-driven; v1.7.15 separates configured context from
-  event-level actor identity evidence while preserving structured review
-  authority consistency semantics in existing finalize-readiness checks.
+## Finalize phase semantics
 - Do not assume strict phase-gated finalize in governance text.
 - Do not state `finalize requires workflow_phase == review`; no new phase gate
   was introduced.

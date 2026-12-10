@@ -1,13 +1,17 @@
-# AI Workflow Protocol v1.7.10
+# AI Workflow Protocol v1.7.11
 
 This document is the canonical protocol semantics reference for repository-native AI workflow governance.
 
-## Version Identity Policy (v1.7.17.post6)
+## Version Identity Policy (v1.7.18)
 
 Current version state:
-- release version: `1.7.17.post6`
-- tool version: `1.7.17.post6`
-- workflow protocol version: `1.7.10`
+- release version: `1.7.18`
+- tool version: `1.7.18`
+- workflow protocol version: `1.7.11`
+
+Version 1.7.18 retires static identity configuration. New records use Event
+v0.5, Dataset v3, and Experiment v0.2. The Task Metadata and review
+authority contracts continue to apply. [Release notes](releases/v1.7.18.md)
 
 Version 1.7.17.post6 qualifies complete initialized workflow roots on local Linux ext4 directory bind mounts. See the [release notes](releases/v1.7.17.post6.md).
 
@@ -27,14 +31,12 @@ evidence and closure decisions. See [v1.7.17 release notes](releases/v1.7.17.md)
 
 Version 1.7.16 ships the optional Evidence-linked Guidance helper. It reads
 project-owned notes and evidence outside the workflow completion path.
-Protocol 1.7.10 continues to govern review authority and finalize. Command and
-evidence events use `aiwf-event-v0.4`, dataset output uses version `2`, and
-task metadata uses `ai-workflow-v1.7`.
+That release uses Protocol 1.7.10, Event v0.4, Dataset v2, and Task
+Metadata `ai-workflow-v1.7`.
 
-Version 1.7.15 introduced event actor attribution and dataset normalization.
-Existing profiles remain compatible as configured context. Optional profile
-migration removes deprecated attribution fields while preserving historical
-evidence. See [v1.7.15 release notes](releases/v1.7.15.md).
+Version 1.7.15 introduced event-level actor identity alongside configured
+context and added optional profile migration.
+[v1.7.15 release notes](releases/v1.7.15.md)
 
 Release and tool versions advance together. The protocol version advances
 when workflow semantics change.
@@ -171,40 +173,33 @@ Legacy relocation conflict handling:
 - Conflict handling does not overwrite, merge, delete, or publish a successful migration/upgrade report. `--check` and `--dry-run` expose the same blocker without changing files.
 - This is runtime integrity behavior; it does not change event schema, workflow phases, or finalize semantics.
 
-## 2.3 Configured Context and Actor Identity Evidence
+## 2.3 Actor Identity Evidence
 
-Configured identity ≠ self-reported identity ≠ observed identity. AIWF must not
-make a stronger actor-attribution claim than its evidence source supports.
+Identity evidence is optional. AIWF records claims only from evidence supplied
+for the event and preserves their declared sources. Historical configuration
+values remain readable as unverified context. Event logging, workflow mode,
+and recording actor are runtime settings.
+[Configured Attribution Retirement](configured_attribution_retirement.md)
 
-Metadata profiles and legacy metadata/env fields (`tool`, `provider`,
-`model_name`, `reasoning_effort`, `source`, `confidence`) describe configured
-context. They remain readable, usable, and displayable through `metadata`
-commands; existing precedence and allow-list validation remain. New profiles
-contain `AIWF_EVENT_LOG=1` only. `metadata init` remains available for configured
-context. Profile configuration is never execution observation.
-
-New events carry separate `configured_context` and `actor_identity` objects.
-`actor_identity` contains `observations[]` and derived `status`. Observations
+New events carry an `actor_identity` object with `observations[]` and a derived
+`status`. Observations
 use `source: runtime|host` with `method: runtime_observation`, or
 `source: actor` with `method: self_report`. Optional identity fields include
 `agent`, `provider`, and `model`; execution `reasoning_effort` is supported only
 for runtime/host observations. No identity confidence score is introduced.
 
-No observations yields `unknown`; actor-only observations yield `self_reported`;
-runtime/host observations yield `observed`; incompatible observations yield
-`conflicting`. Matching observations remain preserved. AIWF does not resolve
-conflicts or verify identity. Source labels are declared provenance, not
-authenticated model identity.
-
-An `observed` status classifies supplied runtime/host observation evidence; it
-does not establish authenticated execution-model identity or identify all work
-contributors. Reported or configured identity must not be promoted to observed
-execution truth.
+An empty observation list yields `unknown`. Actor-only claims yield
+`self_reported`. Host or runtime claims yield `observed` when there is no
+conflict. Incompatible claims yield `conflicting` and retain their values and
+sources. Source labels describe the supplier's declaration. An `observed`
+summary applies to the identity object as a whole. Consumers use the source
+of each field to interpret individual claims.
 
 Observations come from a direct per-event integration input or transient live
-process `AIWF_ACTOR_IDENTITY` JSON. This input is never sourced from profiles,
-local metadata, or repository `.env`. Malformed input warns and yields unknown
-identity without blocking the workflow.
+process `AIWF_ACTOR_IDENTITY` JSON. Integrations can use existing observations
+without a separate identity lookup or operator action. Persistent process
+environment values can carry stale observations to later invocations.
+Malformed input emits a warning and yields unknown identity.
 
 Unknown identity is a valid workflow evidence state. Actor identity evidence
 does not participate in completion authority or closure readiness: unknown,
@@ -221,12 +216,13 @@ name selects the current profile. Malformed, duplicate, or unknown keys fail
 closed before mutation. Dry-run and subsequent no-op migrations do not rewrite
 files; migration never changes historical evidence. See [metadata.md](metadata.md).
 
-Dataset version `2` adds each task's per-event `actor_identity_evidence` list.
-Evidence classes distinguish `runtime_observed`, `host_observed`,
-`self_reported`, `configured_legacy`, `unknown`, and `conflicting`. Legacy
-`ai_agent` or naked model metadata is unverified configured evidence, never an
-observed execution identity. Classes are not merged because model names match.
-See [model_workflow_analysis.md](model_workflow_analysis.md).
+Dataset version `3` and Experiment v0.2 retain per-event
+`actor_identity_evidence`. `model_attribution` summarizes model-bearing rows
+with `unknown`, `self_reported`, `declared_observation`, or `conflicting` and
+lists their `declared_sources`. `legacy_configured_context` retains historical
+configured fields when present. The experiment context summarizes recorded
+workflow mode. An empty stream has unknown context.
+[Model Workflow Analysis Guide](model_workflow_analysis.md)
 
 ## 2.4 Task ID lookup and new-task preflight
 
@@ -372,7 +368,7 @@ Post-finalize correction policy (errata workflow):
   - document drift scope and diagnosis
   - restore consistency with auditable commands/actions
   - validate repaired state (`check --finalize-ready`) and record results
-  - Controlled amend/reopen runtime semantics remain future work (v1.9+) and are not part of Protocol 1.7.10.
+  - Controlled amend/reopen runtime semantics remain future work (v1.9+).
 
 Pre-edit guard:
 
@@ -515,15 +511,16 @@ evidence for analysis, not tamper-proof ledgers or workflow completion authority
 `AIWF_EVENT_LOG` controls optional command logging and remains a runtime option.
 Required validation/review evidence still participates in existing closure checks.
 
-Both new command and evidence events use `aiwf-event-v0.4`, with configured
-context and event-level Actor Identity Evidence. Command events retain their
-command/result/diagnostics envelope; evidence events retain event type/group,
-result, and payload.
+Both command and evidence events use `aiwf-event-v0.5` with event-level Actor
+Identity Evidence. Command events retain their command, result, and diagnostics
+envelope. Evidence events retain event type, group, result, and payload.
 Review evidence retains `required_review_authority`, `decision_authority`, and
-`recorded_by`. New events do not emit legacy `ai_agent` or naked model attribution.
+`recorded_by`. Event v0.5 retires `configured_context`, `ai_agent`, and the
+top-level attribution field `model`. A business field named `model` is valid
+inside an evidence payload.
 
-Readers support historical `aiwf-event-v0.1`, `aiwf-event-v0.2`,
-`aiwf-event-v0.3`, and legacy `event` + string `result` rows. Historical bytes
-are never rewritten or promoted to observed identity. Dataset normalization is
-a derived analytical projection and does not change source evidence or closure.
-`export-experiment` and `report` remain analysis tools, not workflow truth.
+Readers support historical `aiwf-event-v0.1` through `aiwf-event-v0.4` and
+legacy `event` + string `result` rows. A stream containing v0.5 and historical
+schemas is classified as mixed. Readers and exports preserve the historical
+event bytes and finalized artifacts. The structured closure evidence remains
+the workflow authority.

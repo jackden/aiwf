@@ -437,6 +437,9 @@ def test_install_does_not_copy_records_events_or_private_source_files(tmp_path: 
     assert not (target / ".aiwf" / "docs" / "knowledge").exists()
     assert not (target / ".aiwf" / "bin" / "__pycache__").exists()
     assert not (target / "knowledge").exists()
+    for relative in (".aiwf/metadata_profiles", ".aiwf/metadata.current", ".aiwf/metadata.local.env", ".env.example"):
+        assert not (target / relative).exists()
+    assert (target / ".aiwf/docs/configured_attribution_retirement.md").is_file()
 
 
 def test_install_payload_ignores_repository_level_assets_in_source_package(tmp_path: Path, monkeypatch):
@@ -3282,7 +3285,7 @@ def test_dataset_export_basic_schema_and_allowed_fields(tmp_path: Path):
     _create_task(root, date="20260513")
 
     payload = _run_dataset_export(root)
-    assert payload["dataset_version"] == "2"
+    assert payload["dataset_version"] == "3"
     assert payload["generated_at"]
     assert payload["records_root"] == "docs"
     assert payload["task_count"] == 1
@@ -3634,7 +3637,7 @@ def test_dataset_export_allows_valid_repo_local_absolute_output(tmp_path: Path):
     rc = ai_workflow.main(["--repo-root", str(root), "dataset", "export", "--output", str(target)])
 
     assert rc == 0
-    assert json.loads(target.read_text(encoding="utf-8"))["dataset_version"] == "2"
+    assert json.loads(target.read_text(encoding="utf-8"))["dataset_version"] == "3"
 
 
 def test_dataset_export_allows_records_sibling_prefix(tmp_path: Path):
@@ -6016,14 +6019,15 @@ def test_diagnostics_registry_consistency():
 
 
 def test_current_release_version_projection_is_converged():
-    release = "1.7.17.post6"
-    protocol = "1.7.10"
+    release = "1.7.18"
+    protocol = "1.7.11"
     assert ai_workflow.AIWF_TOOL_VERSION == release
     assert ai_workflow.WORKFLOW_PROTOCOL_VERSION == protocol
     assert ai_workflow.CURRENT_SCHEMA_VERSION == ai_workflow.SCHEMA_V17
-    assert ai_workflow.AIWF_EVENT_SCHEMA_VERSION == "aiwf-event-v0.4"
-    assert ai_workflow.AIWF_EVIDENCE_EVENT_SCHEMA_VERSION == "aiwf-event-v0.4"
-    assert ai_workflow.AIWF_DATASET_SCHEMA_VERSION == "2"
+    assert ai_workflow.AIWF_EVENT_SCHEMA_VERSION == "aiwf-event-v0.5"
+    assert ai_workflow.AIWF_EVIDENCE_EVENT_SCHEMA_VERSION == "aiwf-event-v0.5"
+    assert ai_workflow.AIWF_EXPERIMENT_SCHEMA_VERSION == "aiwf-experiment-v0.2"
+    assert ai_workflow.AIWF_DATASET_SCHEMA_VERSION == "3"
 
     runtime_text = (REPO_ROOT / ".aiwf" / "bin" / "ai_workflow.py").read_text(encoding="utf-8")
     assert f'AIWF_TOOL_VERSION = "{release}"' in runtime_text
@@ -6070,7 +6074,7 @@ def test_load_aiwf_env_precedence(tmp_path: Path):
         loaded = ai_workflow.load_aiwf_env(root)
         assert loaded["AIWF_EVENT_LOG"] == "1"
         assert loaded["AIWF_WORKFLOW_MODE"] == "from_env_file"
-        assert loaded["AIWF_MODEL_NAME"] == "process-model"
+        assert "AIWF_MODEL_NAME" not in loaded
     finally:
         os.environ.clear()
         os.environ.update(old)
@@ -6112,14 +6116,12 @@ def test_event_logging_enabled_and_export_experiment(tmp_path: Path):
     lines = [line for line in event_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert len(lines) == 1
     first = json.loads(lines[0])
-    assert first["schema_version"] == "aiwf-event-v0.4"
+    assert first["schema_version"] == "aiwf-event-v0.5"
     assert first["tool_version"] == ai_workflow.AIWF_TOOL_VERSION
-    assert ai_workflow.WORKFLOW_PROTOCOL_VERSION == "1.7.10"
     assert first["command"] == "doctor"
     assert first["workflow_mode"] == "aiwf_deterministic"
-    assert first["configured_context"]["model"]["name"] == "test-model"
-    assert first["configured_context"]["model"]["class"] == "local_quantized"
-    assert first["configured_context"]["model"]["provider"] == "test-provider"
+    assert first["actor"] == "codex"
+    assert {"configured_context", "ai_agent", "model"}.isdisjoint(first)
     assert first["actor_identity"]["status"] == "unknown"
 
     events = ai_workflow._load_events(task_dir)
@@ -6138,10 +6140,9 @@ def test_export_experiment_missing_log_returns_zero_summary(tmp_path: Path, caps
     out = capsys.readouterr().out
     payload = json.loads(out)
     assert rc == 0
-    assert payload["schema_version"] == "aiwf-experiment-v0.1"
+    assert payload["schema_version"] == "aiwf-experiment-v0.2"
     assert payload["run_summary"]["event_count"] == 0
-    assert payload["context"]["source"] == "current_env"
-    assert payload["context"]["consistent"] is True
+    assert payload["context"] == {"workflow_mode": "unknown", "source": "no_events", "consistent": None}
 
 
 def test_check_path_logs_event_and_repo_wide_does_not_append(tmp_path: Path):
@@ -6216,9 +6217,7 @@ def test_export_experiment_uses_event_context_when_events_exist(tmp_path: Path, 
     assert payload["context"]["source"] == "events"
     assert payload["context"]["consistent"] is True
     assert payload["context"]["workflow_mode"] == "aiwf_deterministic"
-    assert payload["context"]["model"]["name"] == "test-model"
-    assert payload["context"]["model"]["class"] == "local_quantized"
-    assert payload["context"]["model"]["provider"] == "test-provider"
+    assert "model" not in payload["context"]
 
 
 def test_sync_index_repairs_active_status_and_keeps_unrelated_entries(tmp_path: Path):
@@ -7407,7 +7406,7 @@ def test_check_default_behavior_unchanged(tmp_path: Path):
     assert rc == 0
 
 
-def test_evidence_event_schema_v04_contains_authority_fields(tmp_path: Path):
+def test_evidence_event_schema_v05_contains_authority_fields(tmp_path: Path):
     root = _init_repo(tmp_path)
     task_dir = _create_v2_task(root, date="20260513")
 
@@ -7417,7 +7416,6 @@ def test_evidence_event_schema_v04_contains_authority_fields(tmp_path: Path):
     event = events[-1]
     assert event["schema_version"] == ai_workflow.AIWF_EVIDENCE_EVENT_SCHEMA_VERSION
     assert event["tool_version"] == ai_workflow.AIWF_TOOL_VERSION
-    assert ai_workflow.WORKFLOW_PROTOCOL_VERSION == "1.7.10"
     assert event["required_review_authority"] == "human"
     assert event["decision_authority"] == "human"
     assert event["recorded_by"] == "codex"
@@ -7864,338 +7862,18 @@ def test_finalize_rolls_back_metadata_when_index_sync_fails(tmp_path: Path, monk
     assert metadata["workflow_phase"] == "validation"
 
 
-def test_resolve_ai_agent_metadata_order_shell_over_local_over_profile(tmp_path: Path):
+@pytest.mark.parametrize("args", [("init",), ("allowed-values",), ("allowed-values", "--field", "model_name")])
+def test_retired_metadata_commands_do_not_prompt_or_write(tmp_path: Path, capsys, monkeypatch, args):
     root = _init_repo(tmp_path)
-    profiles_dir = root / ".aiwf" / "metadata_profiles"
-    profiles_dir.mkdir(parents=True, exist_ok=True)
-    (profiles_dir / "base.env").write_text(
-        "\n".join(
-            [
-                "AIWF_AGENT_TOOL=cline",
-                "AIWF_MODEL_PROVIDER=anthropic",
-                "AIWF_MODEL_NAME=claude-sonnet",
-                "AIWF_REASONING_EFFORT=medium",
-                "AIWF_METADATA_SOURCE=profile",
-                "AIWF_METADATA_CONFIDENCE=medium",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    (root / ".aiwf" / "metadata.current").write_text("base\n", encoding="utf-8")
-    (root / ".aiwf" / "metadata.local.env").write_text(
-        "\n".join(
-            [
-                "AIWF_MODEL_PROVIDER=openai",
-                "AIWF_METADATA_SOURCE=local_env",
-                "AIWF_METADATA_CONFIDENCE=high",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    metadata = ai_workflow.resolve_ai_agent_metadata(
-        root,
-        shell_env={
-            "AIWF_AGENT_TOOL": "codex",
-            "AIWF_MODEL_NAME": "gpt-5.3-codex",
-            "AIWF_METADATA_SOURCE": "shell_env",
-        },
-    )
-    assert metadata["tool"] == "codex"
-    assert metadata["provider"] == "openai"
-    assert metadata["model_name"] == "gpt-5.3-codex"
-    assert metadata["reasoning_effort"] == "medium"
-    assert metadata["source"] == "shell_env"
-    assert metadata["confidence"] == "high"
+    override = root / ".aiwf" / "metadata.local.env"
+    override.parent.mkdir()
+    override.write_text("AIWF_MODEL_NAME=old-model\n", encoding="utf-8")
+    before = _snapshot_tree(root)
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("retired command prompted for identity"))
 
-
-def _set_metadata_env(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    tool: str = "copilot",
-    provider: str = "openai",
-    model_name: str = "test-model",
-    reasoning_effort: str = "high",
-    source: str = "explicit_env",
-    confidence: str = "medium",
-) -> None:
-    monkeypatch.setenv("AIWF_AGENT_TOOL", tool)
-    monkeypatch.setenv("AIWF_MODEL_PROVIDER", provider)
-    monkeypatch.setenv("AIWF_MODEL_NAME", model_name)
-    monkeypatch.setenv("AIWF_REASONING_EFFORT", reasoning_effort)
-    monkeypatch.setenv("AIWF_METADATA_SOURCE", source)
-    monkeypatch.setenv("AIWF_METADATA_CONFIDENCE", confidence)
-
-
-def test_metadata_allowed_values_lists_fields(capsys):
-    rc = ai_workflow.metadata_allowed_values_command(Path("."), field=None)
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert "provider" in out
-    assert "tool" in out
-    assert "source" in out
-    assert "confidence" in out
-    assert "reasoning_effort" in out
-    assert "model_name" in out
-    assert "default:" in out
-
-
-def test_metadata_allowed_values_field_provider(capsys):
-    rc = ai_workflow.metadata_allowed_values_command(Path("."), field="provider")
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert "deepseek" in out
-    assert "openai" in out
-    assert "custom" in out
-    assert "other" in out
-    assert "default: unknown" in out
-
-
-def test_metadata_allowed_values_field_source_explains_values(capsys):
-    rc = ai_workflow.metadata_allowed_values_command(Path("."), field="source")
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert "explicit_env" in out
-    assert "shell_env" in out
-    assert "local_env" in out
-    assert "profile" in out
-    assert "Where AIWF obtained the metadata" in out
-
-
-@pytest.mark.parametrize("token", ["?", ":list", ":help", "L", "l"])
-def test_metadata_init_help_token_predicates(token: str):
-    assert ai_workflow._is_metadata_init_field_help_token(token)
-    assert not ai_workflow._is_metadata_init_all_help_token(token)
-
-
-def test_metadata_init_field_help_reprompts_and_does_not_persist_control_input(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys,
-):
-    root = _init_repo(tmp_path)
-    prompts: list[str] = []
-    responses = iter(["?", "codex", "", "", "", "", ""])
-
-    def fake_input(prompt: str) -> str:
-        prompts.append(prompt)
-        return next(responses)
-
-    monkeypatch.setattr("builtins.input", fake_input)
-
-    rc = ai_workflow.metadata_init_command(root)
-    out = capsys.readouterr().out
-    metadata_text = (root / ".aiwf" / "metadata.local.env").read_text(encoding="utf-8")
-
-    assert rc == 0
-    assert "Allowed values for AIWF_AGENT_TOOL:" in out
-    assert "Description:" in out
-    assert "Current default:" in out
-    assert prompts[0] == "AIWF_AGENT_TOOL [unknown] (? for allowed values): "
-    assert prompts[1] == prompts[0]
-    assert "AIWF_AGENT_TOOL=codex" in metadata_text
-    assert "AIWF_AGENT_TOOL=?" not in metadata_text
-
-
-def test_metadata_init_all_help_reprompts_same_field(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys,
-):
-    root = _init_repo(tmp_path)
-    prompts: list[str] = []
-    responses = iter([":all", "", "", "", "", "", ""])
-
-    def fake_input(prompt: str) -> str:
-        prompts.append(prompt)
-        return next(responses)
-
-    monkeypatch.setattr("builtins.input", fake_input)
-
-    rc = ai_workflow.metadata_init_command(root)
-    out = capsys.readouterr().out
-    metadata_text = (root / ".aiwf" / "metadata.local.env").read_text(encoding="utf-8")
-
-    assert rc == 0
-    assert "tool" in out
-    assert "provider" in out
-    assert "model_name" in out
-    assert prompts[0] == "AIWF_AGENT_TOOL [unknown] (? for allowed values): "
-    assert prompts[1] == prompts[0]
-    assert ":all" not in metadata_text
-
-
-def test_metadata_init_model_name_help_reports_free_form_field(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys,
-):
-    root = _init_repo(tmp_path)
-    responses = iter(["", "", "?", "gpt-5.6", "", "", ""])
-
-    monkeypatch.setattr("builtins.input", lambda prompt: next(responses))
-
-    rc = ai_workflow.metadata_init_command(root)
-    out = capsys.readouterr().out
-    metadata_text = (root / ".aiwf" / "metadata.local.env").read_text(encoding="utf-8")
-
-    assert rc == 0
-    assert "Allowed values for AIWF_MODEL_NAME:" in out
-    assert "This field may be free-form or model-specific." in out
-    assert "AIWF_MODEL_NAME=gpt-5.6" in metadata_text
-
-
-def test_metadata_validate_reports_invalid_values(tmp_path: Path, capsys):
-    root = _init_repo(tmp_path)
-    (root / ".aiwf").mkdir(parents=True, exist_ok=True)
-    (root / ".aiwf" / "metadata.local.env").write_text(
-        "\n".join(
-            [
-                "AIWF_AGENT_TOOL=bad_tool",
-                "AIWF_MODEL_PROVIDER=bad_provider",
-                "AIWF_MODEL_NAME=any",
-                "AIWF_REASONING_EFFORT=maximum",
-                "AIWF_METADATA_SOURCE=bad_source",
-                "AIWF_METADATA_CONFIDENCE=bad_confidence",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    capsys.readouterr()
-    rc = ai_workflow.metadata_validate_command(root)
-    out = capsys.readouterr().out
-    assert rc == 2
-    assert "AIWF-META-001" in out
-    assert "AIWF-META-002" in out
-    assert "AIWF-META-003" in out
-    assert "AIWF-META-004" in out
-    assert "AIWF-META-012" in out
-    assert "allowed-values --field provider" in out
-    assert "allowed-values --field tool" in out
-    assert "allowed-values --field source" in out
-    assert "allowed-values --field confidence" in out
-    assert "allowed-values --field reasoning_effort" in out
-
-
-@pytest.mark.parametrize(
-    "provider",
-    [
-        "openai",
-        "anthropic",
-        "google",
-        "azure",
-        "deepseek",
-        "mistral",
-        "qwen",
-        "baidu",
-        "zhipu",
-        "moonshot",
-        "minimax",
-        "openrouter",
-        "ollama",
-        "local",
-        "self_hosted",
-        "custom",
-        "other",
-    ],
-)
-def test_metadata_validate_allows_common_providers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str):
-    _set_metadata_env(monkeypatch, provider=provider)
-    assert ai_workflow.metadata_validate_command(tmp_path) == 0
-
-
-def test_metadata_validate_invalid_provider_shows_allowed_values_hint(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys,
-):
-    _set_metadata_env(monkeypatch, provider="deepseak")
-    rc = ai_workflow.metadata_validate_command(tmp_path)
-    out = capsys.readouterr().out
-    assert rc == 2
-    assert "AIWF-META-003" in out
-    assert "allowed-values --field provider" in out
-
-
-@pytest.mark.parametrize(
-    "tool",
-    [
-        "codex",
-        "chatgpt",
-        "copilot",
-        "cursor",
-        "cline",
-        "claude_code",
-        "aider",
-        "continue",
-        "openhands",
-        "opencode",
-        "custom_agent",
-        "script",
-        "manual",
-        "other",
-    ],
-)
-def test_metadata_validate_allows_common_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str):
-    _set_metadata_env(monkeypatch, tool=tool)
-    assert ai_workflow.metadata_validate_command(tmp_path) == 0
-
-
-def test_metadata_validate_invalid_tool_shows_allowed_values_hint(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys,
-):
-    _set_metadata_env(monkeypatch, tool="vscode-agent")
-    rc = ai_workflow.metadata_validate_command(tmp_path)
-    out = capsys.readouterr().out
-    assert rc == 2
-    assert "AIWF-META-004" in out
-    assert "allowed-values --field tool" in out
-
-
-@pytest.mark.parametrize("effort", ["unknown", "none", "low", "medium", "high", "auto"])
-def test_metadata_validate_allows_reasoning_effort_values(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    effort: str,
-):
-    _set_metadata_env(
-        monkeypatch,
-        provider="deepseek",
-        model_name="deepseek-v4-flash",
-        reasoning_effort=effort,
-    )
-    assert ai_workflow.metadata_validate_command(tmp_path) == 0
-
-
-def test_metadata_validate_rejects_invalid_reasoning_effort(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys,
-):
-    _set_metadata_env(
-        monkeypatch,
-        provider="deepseek",
-        model_name="deepseek-v4-flash",
-        reasoning_effort="maximum",
-    )
-    rc = ai_workflow.metadata_validate_command(tmp_path)
-    out = capsys.readouterr().out
-    assert rc == 2
-    assert "AIWF-META-012" in out
-    assert "allowed-values --field reasoning_effort" in out
-
-
-def test_metadata_value_registry_defaults_are_documented():
-    assert ai_workflow.METADATA_VALUE_REGISTRY["tool"]["default"] == "unknown"
-    assert ai_workflow.METADATA_VALUE_REGISTRY["provider"]["default"] == "unknown"
-    assert ai_workflow.METADATA_VALUE_REGISTRY["model_name"]["default"] == "unknown"
-    assert ai_workflow.METADATA_VALUE_REGISTRY["reasoning_effort"]["default"] == "unknown"
-    assert ai_workflow.METADATA_VALUE_REGISTRY["source"]["default"] == "explicit_env"
-    assert ai_workflow.METADATA_VALUE_REGISTRY["confidence"]["default"] == "medium"
+    assert ai_workflow.main(["--repo-root", str(root), "metadata", *args]) == 0
+    assert f"metadata {args[0]} is retired" in capsys.readouterr().out
+    assert _snapshot_tree(root) == before
 
 
 def test_metadata_profile_lifecycle_commands(tmp_path: Path, capsys):
@@ -8275,7 +7953,8 @@ def test_metadata_profile_show_current_profile(tmp_path: Path, capsys):
     assert rc == 0
     assert "Current Profile: gpt_5_4_high" in out
     assert "Profile File Exists: yes" in out
-    assert "Model: gpt-5.4" in out
+    assert "Legacy Identity Settings (inactive):" in out
+    assert "AIWF_MODEL_NAME: gpt-5.4" in out
     assert "AIWF_EVENT_LOG: 1" in out
 
 
@@ -8302,8 +7981,9 @@ def test_metadata_profile_show_specified_profile(tmp_path: Path, capsys):
     out = capsys.readouterr().out
     assert rc == 0
     assert "Profile: deepseek_v4_flash" in out
-    assert "Provider: deepseek" in out
-    assert "Model: deepseek-v4-flash" in out
+    assert "Legacy Identity Settings (inactive):" in out
+    assert "AIWF_MODEL_PROVIDER: deepseek" in out
+    assert "AIWF_MODEL_NAME: deepseek-v4-flash" in out
 
 
 def test_metadata_profile_show_missing_current_profile_warns(tmp_path: Path, capsys):
@@ -8318,249 +7998,37 @@ def test_metadata_profile_show_missing_current_profile_warns(tmp_path: Path, cap
     assert "Profile File Exists: no" in out
 
 
-def test_metadata_show_compact_active_profile_uniform_source(tmp_path: Path, capsys):
+def test_metadata_cli_displays_effective_runtime_options_with_sources(tmp_path: Path, capsys, monkeypatch):
     root = _init_repo(tmp_path)
-    (root / ".aiwf" / "metadata_profiles").mkdir(parents=True, exist_ok=True)
-    (root / ".aiwf" / "metadata_profiles" / "gpt_5_4_high.env").write_text(
-        "\n".join(
-            [
-                "AIWF_AGENT_TOOL=codex",
-                "AIWF_MODEL_PROVIDER=openai",
-                "AIWF_MODEL_NAME=gpt-5.4",
-                "AIWF_REASONING_EFFORT=high",
-                "AIWF_METADATA_SOURCE=explicit_env",
-                "AIWF_METADATA_CONFIDENCE=high",
-                "AIWF_EVENT_LOG=1",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    (root / ".aiwf" / "metadata.current").write_text("gpt_5_4_high\n", encoding="utf-8")
+    profiles = root / ".aiwf" / "metadata_profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "old.env").write_text("AIWF_EVENT_LOG=1\nAIWF_MODEL_NAME=profile-model\n", encoding="utf-8")
+    (root / ".aiwf" / "metadata.current").write_text("old\n", encoding="utf-8")
+    (root / ".aiwf" / "metadata.local.env").write_text("AIWF_MODEL_PROVIDER=invalid-old-provider\n", encoding="utf-8")
+    (root / ".env").write_text("AIWF_WORKFLOW_MODE=mode-label\nAIWF_MODEL_NAME=repo-model\n", encoding="utf-8")
+    monkeypatch.setenv("AIWF_ACTOR", "shell-label")
+    monkeypatch.setenv("AIWF_METADATA_CONFIDENCE", "invalid-old-confidence")
+    monkeypatch.delenv("AIWF_EVENT_LOG", raising=False)
+    monkeypatch.delenv("AIWF_WORKFLOW_MODE", raising=False)
+    before = _snapshot_tree(root)
 
-    rc = ai_workflow.metadata_show_command(root)
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert "Active Profile: gpt_5_4_high" in out
-    assert "Resolution: effective metadata comes from active profile." in out
-    assert "Source: .aiwf/metadata_profiles/gpt_5_4_high.env" in out
-    assert out.count("Source: .aiwf/metadata_profiles/gpt_5_4_high.env") == 1
-    assert "Effective Metadata:" in out
-    assert "Tool: codex" in out
-    assert "Provider: openai" in out
-    assert "Model: gpt-5.4" in out
-    assert "from: .aiwf/metadata_profiles/gpt_5_4_high.env" not in out
-
-
-def test_metadata_show_compact_local_override_uniform_source(tmp_path: Path, capsys):
-    root = _init_repo(tmp_path)
-    (root / ".aiwf" / "metadata_profiles").mkdir(parents=True, exist_ok=True)
-    (root / ".aiwf" / "metadata_profiles" / "gpt_5_4_high.env").write_text(
-        "\n".join(
-            [
-                "AIWF_AGENT_TOOL=codex",
-                "AIWF_MODEL_PROVIDER=openai",
-                "AIWF_MODEL_NAME=gpt-5.4",
-                "AIWF_REASONING_EFFORT=high",
-                "AIWF_METADATA_SOURCE=profile",
-                "AIWF_METADATA_CONFIDENCE=medium",
-                "AIWF_EVENT_LOG=1",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    (root / ".aiwf" / "metadata.current").write_text("gpt_5_4_high\n", encoding="utf-8")
-    (root / ".aiwf" / "metadata.local.env").write_text(
-        "\n".join(
-            [
-                "AIWF_AGENT_TOOL=codex",
-                "AIWF_MODEL_PROVIDER=openai",
-                "AIWF_MODEL_NAME=gpt-5.5",
-                "AIWF_REASONING_EFFORT=high",
-                "AIWF_METADATA_SOURCE=explicit_env",
-                "AIWF_METADATA_CONFIDENCE=high",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    rc = ai_workflow.metadata_show_command(root)
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert "Active Profile: gpt_5_4_high" in out
-    assert "Resolution: effective metadata is overridden by .aiwf/metadata.local.env." in out
-    assert "Source: .aiwf/metadata.local.env" in out
-    assert out.count("Source: .aiwf/metadata.local.env") == 1
-    assert "Model: gpt-5.5" in out
-    assert "from: .aiwf/metadata.local.env" not in out
-
-
-def test_metadata_show_compact_shell_override_uniform_source(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys,
-):
-    root = _init_repo(tmp_path)
-    (root / ".aiwf" / "metadata_profiles").mkdir(parents=True, exist_ok=True)
-    (root / ".aiwf" / "metadata_profiles" / "gpt_5_4_high.env").write_text(
-        "\n".join(
-            [
-                "AIWF_AGENT_TOOL=codex",
-                "AIWF_MODEL_PROVIDER=openai",
-                "AIWF_MODEL_NAME=gpt-5.4",
-                "AIWF_REASONING_EFFORT=high",
-                "AIWF_METADATA_SOURCE=profile",
-                "AIWF_METADATA_CONFIDENCE=medium",
-                "AIWF_EVENT_LOG=1",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    (root / ".aiwf" / "metadata.current").write_text("gpt_5_4_high\n", encoding="utf-8")
-    _set_metadata_env(
-        monkeypatch,
-        tool="copilot",
-        provider="deepseek",
-        model_name="deepseek-v4-flash",
-        reasoning_effort="high",
-        source="explicit_env",
-        confidence="medium",
-    )
-
-    rc = ai_workflow.metadata_show_command(root)
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert "Active Profile: gpt_5_4_high" in out
-    assert "Resolution: effective metadata is overridden by shell env." in out
-    assert "Source: shell env" in out
-    assert out.count("Source: shell env") == 1
-    assert "Tool: copilot" in out
-    assert "Model: deepseek-v4-flash" in out
-    assert "from: shell env" not in out
-
-
-def test_metadata_show_compact_default_uniform_source(tmp_path: Path, capsys):
-    root = _init_repo(tmp_path)
-
-    rc = ai_workflow.metadata_show_command(root)
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert "Active Profile: none" in out
-    assert "Resolution: effective metadata comes from built-in defaults." in out
-    assert "Source: built-in default" in out
-    assert out.count("Source: built-in default") == 1
-    assert "Model: unknown" in out
-
-
-def test_metadata_show_mixed_source_keeps_per_field_from_lines(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys,
-):
-    root = _init_repo(tmp_path)
-    (root / ".aiwf" / "metadata_profiles").mkdir(parents=True, exist_ok=True)
-    (root / ".aiwf" / "metadata_profiles" / "gpt_5_4_high.env").write_text(
-        "\n".join(
-            [
-                "AIWF_AGENT_TOOL=codex",
-                "AIWF_MODEL_PROVIDER=openai",
-                "AIWF_MODEL_NAME=gpt-5.4",
-                "AIWF_REASONING_EFFORT=high",
-                "AIWF_METADATA_SOURCE=profile",
-                "AIWF_METADATA_CONFIDENCE=high",
-                "AIWF_EVENT_LOG=1",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    (root / ".aiwf" / "metadata.current").write_text("gpt_5_4_high\n", encoding="utf-8")
-    monkeypatch.setenv("AIWF_MODEL_NAME", "deepseek-v4-flash")
-
-    rc = ai_workflow.metadata_show_command(root)
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert "Resolution: effective metadata has mixed sources." in out
-    assert "Source: .aiwf/metadata_profiles/gpt_5_4_high.env" not in out
-    assert "Model: deepseek-v4-flash" in out
-    assert "from: shell env" in out
-    assert "Tool: codex" in out
-    assert "from: .aiwf/metadata_profiles/gpt_5_4_high.env" in out
-
-
-def test_metadata_status_compact_uniform_source_and_runtime_option(tmp_path: Path, capsys):
-    root = _init_repo(tmp_path)
-    (root / ".aiwf" / "metadata_profiles").mkdir(parents=True, exist_ok=True)
-    (root / ".aiwf" / "metadata_profiles" / "gpt_5_4_high.env").write_text(
-        "\n".join(
-            [
-                "AIWF_AGENT_TOOL=codex",
-                "AIWF_MODEL_PROVIDER=openai",
-                "AIWF_MODEL_NAME=gpt-5.4",
-                "AIWF_REASONING_EFFORT=high",
-                "AIWF_METADATA_SOURCE=explicit_env",
-                "AIWF_METADATA_CONFIDENCE=high",
-                "AIWF_EVENT_LOG=1",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    (root / ".aiwf" / "metadata.current").write_text("gpt_5_4_high\n", encoding="utf-8")
-
-    rc = ai_workflow.metadata_status_command(root)
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert "Active Profile:" in out
-    assert "Effective Metadata:" in out
-    assert "Runtime Options:" in out
-    assert "AIWF_EVENT_LOG: 1" in out
-    assert "  Source: .aiwf/metadata_profiles/gpt_5_4_high.env" in out
-    assert out.count("from: .aiwf/metadata_profiles/gpt_5_4_high.env") == 1
-    assert "active profile provides the effective metadata baseline" in out
-
-
-def test_metadata_status_mixed_source_keeps_per_field_from_lines(tmp_path: Path, capsys):
-    root = _init_repo(tmp_path)
-    (root / ".aiwf" / "metadata_profiles").mkdir(parents=True, exist_ok=True)
-    (root / ".aiwf" / "metadata_profiles" / "gpt_5_4_high.env").write_text(
-        "\n".join(
-            [
-                "AIWF_AGENT_TOOL=codex",
-                "AIWF_MODEL_PROVIDER=openai",
-                "AIWF_MODEL_NAME=gpt-5.4",
-                "AIWF_REASONING_EFFORT=high",
-                "AIWF_METADATA_SOURCE=explicit_env",
-                "AIWF_METADATA_CONFIDENCE=high",
-                "AIWF_EVENT_LOG=1",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    (root / ".aiwf" / "metadata.current").write_text("gpt_5_4_high\n", encoding="utf-8")
-    (root / ".aiwf" / "metadata.local.env").write_text(
-        "\n".join(
-            [
-                "AIWF_MODEL_NAME=gpt-5.5",
-                "AIWF_METADATA_SOURCE=explicit_env",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    rc = ai_workflow.metadata_status_command(root)
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert "Effective Metadata:" in out
-    assert "  Model: gpt-5.5" in out
-    assert "    from: .aiwf/metadata.local.env" in out
-    assert "    from: .aiwf/metadata_profiles/gpt_5_4_high.env" in out
-    assert "active profile is overridden by .aiwf/metadata.local.env" in out
+    assert ai_workflow.main(["--repo-root", str(root), "metadata", "show"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "Effective Runtime Options:",
+        "  AIWF_EVENT_LOG: 1",
+        "  AIWF_WORKFLOW_MODE: mode-label",
+        "  AIWF_ACTOR: shell-label",
+    ]
+    assert ai_workflow.main(["--repo-root", str(root), "metadata", "status"]) == 0
+    status = capsys.readouterr().out
+    assert "Active Profile: old" in status
+    assert "AIWF_EVENT_LOG: 1\n    from: .aiwf/metadata_profiles/old.env" in status
+    assert "AIWF_WORKFLOW_MODE: mode-label\n    from: .env" in status
+    assert "AIWF_ACTOR: shell-label\n    from: shell env" in status
+    assert "AIWF_MODEL_" not in status and "AIWF_METADATA_" not in status
+    assert ai_workflow.main(["--repo-root", str(root), "metadata", "validate"]) == 0
+    assert "runtime configuration is valid" in capsys.readouterr().out
+    assert _snapshot_tree(root) == before
 
 
 def test_metadata_status_reports_dangling_profile(tmp_path: Path, capsys):
@@ -8572,33 +8040,8 @@ def test_metadata_status_reports_dangling_profile(tmp_path: Path, capsys):
     out = capsys.readouterr().out
     assert rc == 0
     assert "AIWF-META-PROFILE-004" in out
-    assert "no usable profile, local override, or shell override found" in out
-
-
-def test_metadata_show_does_not_treat_event_log_as_attribution(tmp_path: Path, capsys):
-    root = _init_repo(tmp_path)
-    (root / ".aiwf" / "metadata_profiles").mkdir(parents=True, exist_ok=True)
-    (root / ".aiwf" / "metadata_profiles" / "gpt_5_5_high.env").write_text(
-        "\n".join(
-            [
-                "AIWF_AGENT_TOOL=codex",
-                "AIWF_MODEL_PROVIDER=openai",
-                "AIWF_MODEL_NAME=gpt-5.5",
-                "AIWF_REASONING_EFFORT=high",
-                "AIWF_METADATA_SOURCE=explicit_env",
-                "AIWF_METADATA_CONFIDENCE=high",
-                "AIWF_EVENT_LOG=1",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    (root / ".aiwf" / "metadata.current").write_text("gpt_5_5_high\n", encoding="utf-8")
-
-    rc = ai_workflow.metadata_show_command(root)
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert "AIWF_EVENT_LOG" not in out
+    assert "Profile File Exists: no" in out
+    assert "from: built-in default" in out
 
 
 def test_metadata_validate_rejects_invalid_runtime_option(tmp_path: Path, capsys):
@@ -8625,81 +8068,6 @@ def test_metadata_validate_rejects_invalid_runtime_option(tmp_path: Path, capsys
     out = capsys.readouterr().out
     assert rc == 2
     assert "AIWF-META-RUNTIME-001" in out
-
-
-def test_metadata_profile_use_warns_about_local_and_shell_override(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys,
-):
-    root = _init_repo(tmp_path)
-    (root / ".aiwf" / "metadata_profiles").mkdir(parents=True, exist_ok=True)
-    (root / ".aiwf" / "metadata_profiles" / "codex_high.env").write_text(
-        "\n".join(
-            [
-                "AIWF_AGENT_TOOL=codex",
-                "AIWF_MODEL_PROVIDER=openai",
-                "AIWF_MODEL_NAME=gpt-5.5",
-                "AIWF_REASONING_EFFORT=high",
-                "AIWF_METADATA_SOURCE=profile",
-                "AIWF_METADATA_CONFIDENCE=high",
-                "AIWF_EVENT_LOG=1",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    (root / ".aiwf" / "metadata.local.env").write_text("AIWF_MODEL_NAME=gpt-5.6\n", encoding="utf-8")
-    monkeypatch.setenv("AIWF_MODEL_NAME", "deepseek-v4-flash")
-
-    rc = ai_workflow.metadata_profile_use_command(root, "codex_high")
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert ".aiwf/metadata.local.env exists and may override the active profile" in out
-    assert "shell AIWF_* metadata variables are present and may override the active profile" in out
-
-
-def test_event_logging_separates_configured_metadata(tmp_path: Path):
-    root = _init_repo(tmp_path)
-    task_dir = _create_task(root, date="20260513")
-    (root / ".env").write_text(
-        "\n".join(
-            [
-                "AIWF_EVENT_LOG=1",
-                "AIWF_WORKFLOW_MODE=aiwf_deterministic",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    (root / ".aiwf").mkdir(parents=True, exist_ok=True)
-    (root / ".aiwf" / "metadata.local.env").write_text(
-        "\n".join(
-            [
-                "AIWF_AGENT_TOOL=codex",
-                "AIWF_MODEL_PROVIDER=openai",
-                "AIWF_MODEL_NAME=gpt-5.3-codex",
-                "AIWF_REASONING_EFFORT=high",
-                "AIWF_METADATA_SOURCE=explicit_env",
-                "AIWF_METADATA_CONFIDENCE=high",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    assert ai_workflow.doctor_command(root, str(task_dir)) == 2
-    events = _events_lines(task_dir)
-    assert events
-    first = events[0]
-    assert "ai_agent" not in first and "model" not in first
-    configured = first["configured_context"]["metadata"]
-    assert configured["tool"] == "codex"
-    assert configured["provider"] == "openai"
-    assert configured["model_name"] == "gpt-5.3-codex"
-    assert configured["reasoning_effort"] == "high"
-    assert configured["source"] == "explicit_env"
-    assert configured["confidence"] == "high"
-    assert first["actor_identity"] == {"observations": [], "status": "unknown"}
 
 
 def test_metadata_report_counts_known_and_unknown_model(tmp_path: Path, capsys):
@@ -8734,10 +8102,12 @@ def test_metadata_report_counts_known_and_unknown_model(tmp_path: Path, capsys):
     out = capsys.readouterr().out
     payload = json.loads(out)
     assert rc == 0
-    assert payload["metadata_coverage"]["total_events"] == 2
-    assert payload["metadata_coverage"]["known_model"] == 1
-    assert payload["metadata_coverage"]["unknown_model"] == 1
-    assert payload["metadata_coverage"]["coverage"] == 0.5
+    assert payload["total_events"] == 2
+    history = payload["legacy_configured_context"]
+    assert history["event_count"] == 2
+    assert history["model_hint_event_count"] == 1
+    assert history["source_distribution"] == {"explicit_env": 1}
+    assert payload["actor_identity_evidence"]["model_attribution_status_counts"] == {"unknown": 2}
 
 
 def _identity_observation(source: str = "actor", **claims) -> dict[str, str]:
@@ -8802,9 +8172,94 @@ def test_identity_process_input_never_loads_profile_local_or_repo_env(tmp_path: 
     ai_workflow._append_evidence_event(root, task_dir, {"event": "validation_recorded", "result": "pass"})
     for event in _events_lines(task_dir):
         assert event["actor_identity"] == {"observations": [], "status": "unknown"}
-        assert event["configured_context"]["metadata"]["model_name"] == "configured"
-        assert event["configured_context"]["model"]["name"] == "repo-configured"
+        assert {"configured_context", "ai_agent", "model"}.isdisjoint(event)
     assert (profile_dir / "legacy.env").read_text(encoding="utf-8") == profile_text
+
+
+def test_configured_attribution_independence(tmp_path: Path, monkeypatch, capsys):
+    legacy_keys = (
+        "AIWF_AGENT_TOOL", "AIWF_MODEL_PROVIDER", "AIWF_MODEL_NAME", "AIWF_MODEL_CLASS",
+        "AIWF_REASONING_EFFORT", "AIWF_METADATA_SOURCE", "AIWF_METADATA_CONFIDENCE",
+    )
+    variants = (
+        (),
+        ("codex", "openai", "model-a", "api", "high", "explicit_env", "high"),
+        ("other", "local", "model-b", "local_quantized", "low", "profile", "low"),
+        ("invalid-tool", "invalid-provider", "", "invalid-class", "invalid-effort", "bogus", "unbounded"),
+    )
+    baseline = None
+    for index, values in enumerate(variants):
+        root = tmp_path / f"repo-{index}"
+        root.mkdir()
+        _init_repo(root)
+        task = _create_v2_task(root, date="20260513")
+        _write_finalize_ready_docs(task)
+        # Keep fixture artifacts older than finalize's whole-second timestamp.
+        artifact_mtime = int(time.time()) - 1
+        for artifact in task.glob("*.md"):
+            os.utime(artifact, (artifact_mtime, artifact_mtime))
+        relative = ai_workflow.rel(root, task)
+
+        config = dict(zip(legacy_keys, values))
+        assignments = "".join(f"{key}={value}\n" for key, value in config.items())
+        profiles = root / ".aiwf" / "metadata_profiles"
+        profiles.mkdir()
+        (profiles / "old.env").write_text(f"AIWF_EVENT_LOG=1\n{assignments}", encoding="utf-8")
+        (root / ".aiwf" / "metadata.current").write_text("old\n", encoding="utf-8")
+        (root / ".env").write_text(f"AIWF_WORKFLOW_MODE=deterministic\nAIWF_ACTOR=review-recorder\n{assignments}", encoding="utf-8")
+        override = root / ".aiwf" / "metadata.local.env"
+        override.write_text(f"AIWF_EVENT_LOG=0\n{assignments}", encoding="utf-8")
+        with monkeypatch.context() as environment:
+            for key in (*legacy_keys, "AIWF_ACTOR_IDENTITY", "AIWF_EVENT_LOG", "AIWF_WORKFLOW_MODE", "AIWF_ACTOR"):
+                environment.delenv(key, raising=False)
+            for key, value in config.items():
+                environment.setenv(key, value)
+            commands = [
+                ["metadata", "validate"],
+                ["guard", "--pre-edit", "--path", relative],
+                ["check", "--path", relative],
+                ["record", "--path", relative, "--kind", "validation", "--result", "pass",
+                 "--command", "pytest", "--summary", "fixture passed"],
+                ["record", "--path", relative, "--kind", "review", "--result", "pass",
+                 "--reviewer", "human", "--decision-authority", "human", "--summary", "fixture reviewed"],
+            ]
+            for command in commands:
+                assert ai_workflow.main(["--repo-root", str(root), *command]) == 0
+            before = _snapshot_tree(root)
+            assert ai_workflow.main(["--repo-root", str(root), "check", "--path", relative, "--finalize-ready"]) == 0
+            assert ai_workflow.main(["--repo-root", str(root), "finalize", "--path", relative, "--dry-run"]) == 0
+            assert _snapshot_tree(root) == before
+            assert ai_workflow.main(["--repo-root", str(root), "finalize", "--path", relative]) == 0
+            before = _snapshot_tree(root)
+            finalized_events = _events_lines(task)
+            assert ai_workflow.main(["--repo-root", str(root), "finalize", "--path", relative]) == 0
+            logs = {".aiwf/events/events.jsonl", f"{relative}/.aiwf/events.jsonl"}
+            assert {key: value for key, value in _snapshot_tree(root).items() if key not in logs} == {
+                key: value for key, value in before.items() if key not in logs
+            }
+            previous, retry = _events_lines(task)[:-1], _events_lines(task)[-1]
+            assert previous == finalized_events
+            assert retry["command"] == "finalize" and retry["result"]["already_finalized"] is True
+
+        assert not capsys.readouterr().err
+        events = _events_lines(task)
+        assert {event["command"] for event in events if "command" in event and "event_type" not in event} >= {"check", "finalize"}
+        assert {event["event_type"] for event in events if "event_type" in event} >= {
+            "validation_recorded", "review_recorded", "finalize_success",
+        }
+        review = next(event for event in events if event.get("event_type") == "review_recorded")
+        assert review["required_review_authority"] == review["decision_authority"] == "human"
+        assert review["recorded_by"] == "review-recorder"
+        for event in events:
+            assert {"configured_context", "ai_agent", "model"}.isdisjoint(event)
+            assert event["actor_identity"] == {"status": "unknown", "observations": []}
+        assert (profiles / "old.env").read_text() == f"AIWF_EVENT_LOG=1\n{assignments}"
+        assert override.read_text() == f"AIWF_EVENT_LOG=0\n{assignments}"
+        event_results = [(ai_workflow._event_type(event), event["actor_identity"], event["result"]) for event in events]
+        if baseline is None:
+            baseline = event_results
+        else:
+            assert event_results == baseline
 
 
 @pytest.mark.parametrize("writer", ["command", "evidence"])
@@ -8820,21 +8275,25 @@ def test_explicit_identity_argument_overrides_live_process_channel(tmp_path: Pat
         ai_workflow._append_evidence_event(root, task_dir, {"event": "fix_recorded", "summary": "test"}, actor_identity=explicit)
     event = _events_lines(task_dir)[-1]
     assert event["actor_identity"] == {"observations": explicit["observations"], "status": "observed"}
-    assert event["schema_version"] == "aiwf-event-v0.4"
-    assert "ai_agent" not in event and "model" not in event
+    assert event["schema_version"] == "aiwf-event-v0.5"
+    assert {"configured_context", "ai_agent", "model"}.isdisjoint(event)
 
 
-def test_identity_reserved_fields_cannot_leak_through_payload(tmp_path: Path, monkeypatch):
+def test_evidence_payload_preserves_business_model_without_attribution(tmp_path: Path, monkeypatch):
     root = _init_repo(tmp_path)
     task_dir = _create_task(root, date="20260513")
     monkeypatch.delenv("AIWF_ACTOR_IDENTITY", raising=False)
     fake = {"actor_identity": {"observations": [_identity_observation("host", model="fake")]},
-            "ai_agent": {"model_name": "fake"}, "model": {"name": "fake"}, "configured_context": {"fake": True}}
-    ai_workflow._append_evidence_event(root, task_dir, {"event": "fix_recorded", "payload": {**fake, "summary": "test"}})
+            "ai_agent": {"model_name": "fake"}, "configured_context": {"fake": True}}
+    model = {"controller": "example controller"}
+    ai_workflow._append_evidence_event(
+        root, task_dir, {"event": "fix_recorded", "payload": {**fake, "model": model, "summary": "test"}},
+    )
     event = _events_lines(task_dir)[-1]
     assert event["actor_identity"] == {"observations": [], "status": "unknown"}
-    assert set(event["payload"]) == {"summary"}
-    assert event["configured_context"].get("fake") is None
+    assert event["payload"] == {"model": model, "summary": "test"}
+    assert {"configured_context", "ai_agent", "model"}.isdisjoint(event)
+    assert ai_workflow._event_actor_identity_evidence(event)["model_attribution"]["status"] == "unknown"
 
 
 @pytest.mark.parametrize("input_json,expected_status", [
@@ -8873,9 +8332,9 @@ def test_all_writer_caller_families_preserve_identity_and_closure(tmp_path: Path
         "phase_transition", "finalize_success", "check", "doctor", "finalize",
     }
     for event in events:
-        assert event["schema_version"] == "aiwf-event-v0.4"
+        assert event["schema_version"] == "aiwf-event-v0.5"
         assert event["actor_identity"]["status"] == expected_status
-        assert "ai_agent" not in event and "model" not in event
+        assert {"configured_context", "ai_agent", "model"}.isdisjoint(event)
     review = next(event for event in events if ai_workflow._event_type(event) == "review_recorded")
     assert review["decision_authority"] == "human" and review["recorded_by"] == "codex"
     before = _snapshot_tree(root)
@@ -8893,9 +8352,12 @@ def test_matching_identity_observations_keep_order_and_duplicates():
 
 
 def test_current_identity_schema_keeps_all_historical_schemas_readable():
-    versions = ["legacy", "aiwf-event-v0.1", "aiwf-event-v0.2", "aiwf-event-v0.3"]
-    assert ai_workflow._event_schema_compatibility([{"schema_version": version} for version in versions]) == ("legacy", 4, 0)
-    assert ai_workflow._event_schema_compatibility([{"schema_version": version} for version in versions + ["aiwf-event-v0.4"]]) == ("mixed", 4, 0)
+    history = [{}] + [{"schema_version": f"aiwf-event-v0.{version}"} for version in range(1, 5)]
+    current = {"schema_version": "aiwf-event-v0.5"}
+    assert ai_workflow._event_schema_compatibility(history) == ("legacy", 5, 0)
+    assert ai_workflow._event_schema_compatibility([current]) == ("current", 0, 0)
+    assert ai_workflow._event_schema_compatibility([*history, current]) == ("mixed", 5, 0)
+    assert ai_workflow._event_schema_compatibility([*history, current, {"schema_version": "future"}]) == ("unknown", 5, 1)
 
 
 @pytest.mark.parametrize("writer", ["command", "evidence"])
@@ -8920,48 +8382,70 @@ def _seed_mixed_identity_events(root: Path, task_dir: Path) -> list[dict]:
     ]
     events.append({"schema_version": "aiwf-event-v0.1", "model": model_context})
     events.extend([
-        {"configured_context": {"metadata": {"model_name": "same-model"}, "model": model_context}},
+        {"schema_version": "aiwf-event-v0.4", "configured_context": {"metadata": {"model_name": "same-model"}, "model": model_context}},
         {},
         {"actor_identity": {"observations": [_identity_observation(model="same-model")]}},
         {"actor_identity": {"observations": [_identity_observation("runtime", model="same-model")]}},
         {"actor_identity": {"observations": [_identity_observation("host", model="same-model")]}},
         {"actor_identity": {"observations": [_identity_observation("host", agent="codex"), _identity_observation(model="same-model")]}},
         {"actor_identity": {"observations": [_identity_observation("host", model="same-model"), _identity_observation(model="other-model")]}},
+        {"actor_identity": {"observations": [_identity_observation("host", agent="codex")]}},
+        {"actor_identity": {"observations": [
+            _identity_observation("host", agent="codex", model="same-model"),
+            _identity_observation(agent="other-agent", model="same-model"),
+        ]}},
+        {
+            "schema_version": "aiwf-event-v0.4",
+            "configured_context": {"model": model_context},
+            "actor_identity": {"observations": [_identity_observation(model="other-model")]},
+        },
     ])
     for event in events:
-        event.setdefault("schema_version", "aiwf-event-v0.4")
+        event.setdefault("schema_version", "aiwf-event-v0.5")
         event.update(task_path=ai_workflow.rel(root, task_dir), event_type="validation_recorded", result={"status": "pass"}, timestamp="2026-05-13T00:00:00Z")
         ai_workflow._append_raw_event(root, task_dir, event)
     return events
 
 
-def test_dataset_v2_keeps_each_event_and_all_provenance_classes(tmp_path: Path):
+def test_dataset_v3_keeps_per_event_identity_and_model_sources(tmp_path: Path):
     root = _init_repo(tmp_path)
     task_dir = _create_task(root, date="20260513")
     raw_events = _seed_mixed_identity_events(root, task_dir)
     before = _snapshot_tree(root)
     payload = ai_workflow.build_dataset_export_payload(root)
     assert _snapshot_tree(root) == before
-    assert payload["dataset_version"] == "2"
+    assert payload["dataset_version"] == "3"
     task = payload["tasks"][0]
     evidence = task["actor_identity_evidence"]
-    assert task["event_count"] == len(raw_events) == len(evidence) == 12
+    assert task["event_count"] == len(raw_events) == len(evidence) == 15
     for row, raw in zip(evidence[:5], raw_events[:5]):
-        assert row["evidence_classes"] == ["configured_legacy"]
-        assert row["execution_attribution"] == "unverified"
+        assert row["evidence_classes"] == ["unknown"]
+        assert row["model_attribution"] == {"status": "unknown", "declared_sources": []}
         assert row["actor_identity"] == {"observations": [], "status": "unknown"}
-        assert row["configured_context"]["model"] == raw["model"]
-    assert evidence[0]["configured_source"] == "legacy_profile"
-    assert evidence[0]["configured_context"]["ai_agent"]["confidence"] == "high"
+        assert row["legacy_configured_context"]["model"] == raw["model"]
+    assert evidence[0]["legacy_configured_context"]["ai_agent"]["source"] == "profile"
+    assert evidence[0]["legacy_configured_context"]["ai_agent"]["confidence"] == "high"
     assert evidence[5]["evidence_classes"] == ["unknown"]
-    assert evidence[5]["configured_context"]["metadata"]["model_name"] == "same-model"
+    assert evidence[5]["legacy_configured_context"] == raw_events[5]["configured_context"]
     assert evidence[7]["evidence_classes"] == ["self_reported"]
     assert evidence[8]["evidence_classes"] == ["runtime_observed"]
+    assert evidence[8]["model_attribution"] == {"status": "declared_observation", "declared_sources": ["runtime"]}
     assert evidence[9]["evidence_classes"] == ["host_observed"]
+    assert evidence[9]["model_attribution"] == {"status": "declared_observation", "declared_sources": ["host"]}
     assert evidence[10]["evidence_classes"] == ["host_observed", "self_reported"]
     assert evidence[10]["actor_identity"]["observations"] == raw_events[10]["actor_identity"]["observations"]
+    assert evidence[10]["model_attribution"] == {"status": "self_reported", "declared_sources": ["actor"]}
     assert evidence[11]["evidence_classes"] == ["conflicting"]
     assert evidence[11]["actor_identity"]["observations"] == raw_events[11]["actor_identity"]["observations"]
+    assert evidence[11]["model_attribution"] == {"status": "conflicting", "declared_sources": ["actor", "host"]}
+    assert evidence[12]["actor_identity"]["status"] == "observed"
+    assert evidence[12]["model_attribution"] == {"status": "unknown", "declared_sources": []}
+    assert evidence[13]["actor_identity"]["status"] == "conflicting"
+    assert evidence[13]["model_attribution"] == {"status": "declared_observation", "declared_sources": ["actor", "host"]}
+    assert evidence[14]["legacy_configured_context"] == raw_events[14]["configured_context"]
+    assert evidence[14]["model_attribution"] == {"status": "self_reported", "declared_sources": ["actor"]}
+    assert all("legacy_configured_context" not in row for row in evidence[6:14])
+    assert all("execution_attribution" not in row for row in evidence)
     assert _events_lines(task_dir) == raw_events
 
 
@@ -8972,19 +8456,23 @@ def test_metadata_report_observes_model_source_rather_than_aggregate_status(tmp_
     capsys.readouterr()
     assert ai_workflow.metadata_report_command(root) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["metadata_semantics"] == "configured_context_only"
-    assert payload["metadata_coverage"]["known_model"] == 6
-    assert payload["identity_coverage"] == {
-        "total_events": 12, "observed_model_events": 2, "observed_model_coverage": 0.167,
-        "self_reported_model_events": 2, "conflicting_identity_events": 1, "unknown_identity_events": 7,
-    }
-    assert payload["identity_evidence_classes"] == {
-        "configured_legacy": 5, "unknown": 2, "self_reported": 2,
-        "runtime_observed": 1, "host_observed": 2, "conflicting": 1,
+    assert payload["total_events"] == 15
+    history = payload["legacy_configured_context"]
+    assert history["semantics"] == "unverified_configured_context"
+    assert history["event_count"] == history["model_hint_event_count"] == 7
+    assert payload["actor_identity_evidence"] == {
+        "status_counts": {"unknown": 7, "self_reported": 2, "observed": 4, "conflicting": 2},
+        "evidence_class_counts": {
+            "unknown": 7, "self_reported": 3, "runtime_observed": 1, "host_observed": 3, "conflicting": 2,
+        },
+        "model_attribution_status_counts": {
+            "unknown": 8, "self_reported": 3, "declared_observation": 3, "conflicting": 1,
+        },
+        "model_declared_source_counts": {"actor": 5, "host": 3, "runtime": 1},
     }
 
 
-def test_experiment_export_qualifies_legacy_and_new_configured_context(tmp_path: Path, capsys):
+def test_experiment_export_keeps_legacy_context_and_model_claims_per_event(tmp_path: Path, capsys):
     root = _init_repo(tmp_path)
     task_dir = _create_task(root, date="20260513")
     events = _seed_mixed_identity_events(root, task_dir)
@@ -8992,15 +8480,17 @@ def test_experiment_export_qualifies_legacy_and_new_configured_context(tmp_path:
     capsys.readouterr()
     assert ai_workflow.export_experiment_command(root, str(task_dir)) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["context"]["semantics"] == "configured_context_only"
-    assert payload["context"]["execution_attribution"] == "unverified"
-    assert len(payload["actor_identity_evidence"]) == len(events)
-    assert payload["actor_identity_evidence"][0]["evidence_classes"] == ["configured_legacy"]
-    assert payload["actor_identity_evidence"][8]["evidence_classes"] == ["runtime_observed"]
+    assert payload["context"] == {"workflow_mode": "unknown", "source": "events", "consistent": True}
+    evidence = payload["actor_identity_evidence"]
+    assert len(evidence) == len(events)
+    assert evidence[0]["legacy_configured_context"]["model"] == events[0]["model"]
+    assert evidence[8]["model_attribution"] == {"status": "declared_observation", "declared_sources": ["runtime"]}
+    assert evidence[10]["model_attribution"] == {"status": "self_reported", "declared_sources": ["actor"]}
+    assert evidence[12]["model_attribution"] == {"status": "unknown", "declared_sources": []}
     assert _snapshot_tree(root) == before
 
 
-def test_experiment_current_env_fallback_cannot_create_identity(tmp_path: Path, capsys, monkeypatch):
+def test_experiment_without_events_ignores_current_environment(tmp_path: Path, capsys, monkeypatch):
     root = _init_repo(tmp_path)
     task_dir = _create_task(root, date="20260513")
     (root / ".env").write_text("AIWF_MODEL_NAME=configured-model\n", encoding="utf-8")
@@ -9008,12 +8498,12 @@ def test_experiment_current_env_fallback_cannot_create_identity(tmp_path: Path, 
     capsys.readouterr()
     assert ai_workflow.export_experiment_command(root, str(task_dir)) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["context"]["model"]["name"] == "configured-model"
-    assert payload["context"]["execution_attribution"] == "unverified"
+    assert payload["context"] == {"workflow_mode": "unknown", "source": "no_events", "consistent": None}
     assert payload["actor_identity_evidence"] == []
+    assert "configured-model" not in json.dumps(payload)
 
 
-def test_package_embeds_dataset_v2_and_preserves_raw_event_fields(tmp_path: Path):
+def test_package_embeds_dataset_v3_and_preserves_raw_event_fields(tmp_path: Path):
     root = _init_repo(tmp_path)
     task_dir = _create_v2_task(root, date="20260513")
     events = _seed_mixed_identity_events(root, task_dir)
@@ -9022,8 +8512,11 @@ def test_package_embeds_dataset_v2_and_preserves_raw_event_fields(tmp_path: Path
     assert ai_workflow.main(["--repo-root", str(root), "package", "records", "--output", str(output), "--format", "directory"]) == 0
     payload = json.loads((output / ai_workflow.AIWF_PACKAGE_RECORDS_DATASET_PATH).read_text(encoding="utf-8"))
     manifest = json.loads((output / "package_manifest.json").read_text(encoding="utf-8"))
-    assert payload["dataset_version"] == manifest["dataset"]["schema_version"] == "2"
-    assert len(payload["tasks"][0]["actor_identity_evidence"]) == len(events)
+    assert payload["dataset_version"] == manifest["dataset"]["schema_version"] == "3"
+    evidence = payload["tasks"][0]["actor_identity_evidence"]
+    assert len(evidence) == len(events)
+    assert evidence[5]["legacy_configured_context"] == events[5]["configured_context"]
+    assert evidence[10]["model_attribution"] == {"status": "self_reported", "declared_sources": ["actor"]}
     raw_packaged = [json.loads(line) for line in (output / "events" / "events.jsonl").read_text(encoding="utf-8").splitlines()]
     # Raw packaging retains both local and repository projections; dataset
     # inventory uses the repository projection as its existing source policy.

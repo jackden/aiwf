@@ -206,33 +206,36 @@ Task 002 derived warnings as gates.
 Use the [Upgrade Guide](upgrading.md) and its explicit source package for an
 existing repository. Install never silently becomes upgrade.
 
-## Configured Metadata and Actor Identity
+## Runtime Configuration and Actor Identity
 
 ```bash
 ./aiwf metadata show
 ./aiwf metadata status
+./aiwf metadata validate
+./aiwf metadata report
 ./aiwf metadata profile create <name>
 ./aiwf metadata profile use <name>
+./aiwf metadata profile show [name]
 ./aiwf profile migrate --dry-run
 ./aiwf profile migrate
 ./aiwf metadata profile migrate <name> --dry-run
 ./aiwf dataset export --output artifacts/workflow_dataset.json
 ```
 
-New profiles contain logging configuration only. Legacy metadata remains
-configured context and does not establish execution identity. Migration is
-optional, defaults to the selected current profile, and fails closed for
-malformed, duplicate, or unknown profile fields. Dry-run and repeated no-op
-migrations do not change files. Neither upgrade nor profile migration rewrites
-historical workflow evidence.
+Profiles can supply command event logging. `metadata status` shows the source
+of each effective option. `metadata init` and `metadata allowed-values` return
+retirement notices. Existing profile logging works without migration.
+`profile migrate` cleans one selected profile and preserves historical events.
 
-New events use `aiwf-event-v0.4`. Supply event observations directly through an
-integration or transient live shell `AIWF_ACTOR_IDENTITY` JSON; profiles, local
-metadata, and repository `.env` cannot supply that input. Missing identity is
-valid; malformed input warns and becomes unknown without blocking the workflow.
-Identity source labels are declared provenance, not authenticated model identity.
-See [metadata.md](metadata.md) for the JSON shape and migration field policy, and
-[model_workflow_analysis.md](model_workflow_analysis.md) for dataset semantics.
+New events use `aiwf-event-v0.5`. An integration can supply optional observations
+directly. A CLI caller can use transient `AIWF_ACTOR_IDENTITY` JSON for a single
+invocation. Unknown identity is a valid result. A malformed optional input
+emits a warning and the event carries unknown identity.
+[Runtime options and identity inputs](metadata.md)
+
+`metadata report`, Dataset v3, and Experiment v0.2 distinguish model-bearing
+observations from historical configured context.
+[Reporting Guide](reporting.md)
 
 ## Structured daily workflow operations
 

@@ -231,6 +231,44 @@ deprecated attribution fields, and rejects malformed, duplicate, or unknown keys
 before writing. Repeating migration is a no-op. No-migration and migrated
 configuration are both supported. See [metadata.md](metadata.md).
 
+## v1.7.18 configured attribution retirement
+
+You can upgrade directly with your existing settings in place. Core 1.7.18
+ignores retired identity keys such as `AIWF_AGENT_TOOL` and `AIWF_MODEL_NAME`
+in profiles, `.aiwf/metadata.local.env`, the repository's `.env`, and the shell.
+The active profile can still supply `AIWF_EVENT_LOG`. Keep `AIWF_ACTOR` if you
+use it to label the event actor or the review recorder.
+
+### Optional profile cleanup
+
+If you want to remove retired assignments from the active profile after
+upgrading, preview the changes with `./aiwf profile migrate --dry-run`. Apply
+the cleanup with `./aiwf profile migrate` when you are satisfied with the preview.
+The cleanup preserves `AIWF_EVENT_LOG`. You can also specify a profile by name.
+[Profile migration details](metadata.md#optional-profile-migration)
+
+### Persistent `AIWF_ACTOR_IDENTITY` exports
+
+Core still reads `AIWF_ACTOR_IDENTITY` from the process environment as event
+evidence. A persistent export can carry stale observations into later events.
+Remove the export from your shell startup file and run
+`unset AIWF_ACTOR_IDENTITY` to clear the current Bash or Zsh session. For a
+long-running host or MCP server, clear the setting in its launch environment
+and restart any process that inherited it. When you have observations for a
+specific event, supply them only for that invocation.
+[Per-event identity input example](metadata.md#event-level-actor-identity-evidence)
+
+### Event history and export compatibility
+
+Upgrade preserves old event bytes, finalized artifacts, and corrections.
+New command and evidence events use Event v0.5. Readers support unversioned
+and v0.1–v0.4 events in the same repository. Consumers of analytical JSON
+should select their parser using the schema version. Dataset v3 adds
+model-specific status and declared sources. Experiment v0.2 summarizes
+workflow mode from recorded events. Historical settings are available as
+per-event `legacy_configured_context`.
+[Release notes](releases/v1.7.18.md)
+
 ## Relocation Behavior
 
 Project-level `docs/`, `tools/`, and `scripts/` directories are project-owned.

@@ -1,102 +1,34 @@
-# AIWF Metadata
+# AIWF Runtime Configuration and Identity Evidence
 
-## Purpose
+## Effective runtime options
 
-AIWF metadata stores configured context such as tool, provider, model, reasoning effort, source, and confidence. These values describe configuration; they do not establish which actor executed an event. Actor Identity Evidence is recorded separately on each new event.
+| Option | Purpose | Precedence from lowest to highest |
+| --- | --- | --- |
+| `AIWF_EVENT_LOG` | Optional command event logging. Set to `1` to enable or `0` to disable. | Built-in default `0`, active profile, repo `.env`, shell |
+| `AIWF_WORKFLOW_MODE` | Label recorded on events | Built-in default `unknown`, repo `.env`, shell |
+| `AIWF_ACTOR` | Event actor label and default for review `recorded_by` | Built-in default `tool`, repo `.env`, shell. `--recorded-by` takes precedence for review evidence. |
 
-## Layers
+`./aiwf metadata show` lists effective options. `metadata status` also shows the
+active profile and each option's source. `metadata validate` checks logging
+values and the selected profile. The actor and mode labels are free text.
 
-- Active profile: `.aiwf/metadata_profiles/<name>.env`
-- Current profile pointer: `.aiwf/metadata.current`
-- Local override: `.aiwf/metadata.local.env`
-- Shell override: process `AIWF_*` environment variables
+`metadata init` and `metadata allowed-values` return a retirement notice.
+AIWF ignores the seven retired identity variables in profiles, the former
+local override, repo `.env`, and the shell. Existing files can stay in place.
+[Retirement decision and field list](configured_attribution_retirement.md)
 
-## Configured Context Precedence
+## Logging profiles
 
-Effective configured metadata resolves in this order:
-
-```text
-default -> active profile -> .aiwf/metadata.local.env -> shell env
-```
-
-This precedence is deterministic and is not changed by `metadata profile use`.
-
-## Command Semantics
-
-- `./aiwf metadata init`
-  Writes `.aiwf/metadata.local.env` as a repo-local override.
-- `./aiwf metadata profile create <name>`
-  Creates `.aiwf/metadata_profiles/<name>.env` with `AIWF_EVENT_LOG=1` only. New profiles do not seed model identity fields.
-- `./aiwf metadata profile use <name>`
-  Updates `.aiwf/metadata.current` only. It does not overwrite `.aiwf/metadata.local.env`.
-- `./aiwf metadata profile current`
-  Shows which profile is currently selected.
-- `./aiwf metadata profile show [name]`
-  Shows stored metadata and runtime options for the current or specified profile.
-- `./aiwf metadata show`
-  Shows the effective metadata AIWF currently uses.
-  When all effective metadata fields resolve from the same source, it prints one shared `Source:` line.
-  When fields resolve from mixed sources, it prints per-field `from:` lines.
-- `./aiwf metadata status`
-  Shows active profile, local override, shell override, runtime options, effective metadata, and resolution summary.
-- `./aiwf metadata validate`
-  Validates effective metadata values and runtime-option legality.
-
-Example compact rendering:
-
-```text
-Active Profile: gpt_5_4_high
-Resolution: effective metadata comes from active profile.
-Source: .aiwf/metadata_profiles/gpt_5_4_high.env
-Effective Metadata:
-  Tool: codex
-  Provider: openai
-  Model: gpt-5.4
-  Reasoning Effort: high
-  Source: explicit_env
-  Confidence: high
-```
-
-## Interactive Help In Metadata Init
-
-During `./aiwf metadata init`, the prompt supports inline help without leaving the current field:
-
-| Input | Behavior |
-|---|---|
-| `?` | Show allowed values for the current field |
-| `:list` | Same as `?` |
-| `:help` | Same as `?` |
-| `L` | Same as `?` |
-| `l` | Same as `?` |
-| `:all` | Show all metadata allowed values and descriptions |
-
-Prompt behavior notes:
-
-- Help output re-prompts the same field after printing guidance.
-- Pressing Enter still accepts the displayed default value.
-- Help tokens are control inputs only and are never written into `.aiwf/metadata.local.env`.
-
-## Runtime Option Boundary
-
-`AIWF_EVENT_LOG` is a runtime logging option, not an actor identity field.
-
-- It is shown under Runtime Options.
-- It is not shown as Tool / Provider / Model / Reasoning Effort / Source / Confidence.
-- Runtime resolution for `AIWF_EVENT_LOG` is:
-
-```text
-built-in default -> active profile -> repo .env -> shell env
-```
-
-## Recommended Patterns
-
-- Use profiles for runtime configuration. Legacy tool/provider/model values remain readable as configured context.
-- Use `.aiwf/metadata.local.env` for repo-local overrides that should persist on disk.
-- Use legacy shell metadata variables for one-shot configured context overrides. They do not become execution observations.
+`./aiwf metadata profile create <name>` writes
+`.aiwf/metadata_profiles/<name>.env` with `AIWF_EVENT_LOG=1`.
+`metadata profile list` lists profiles, `metadata profile use <name>` updates
+`.aiwf/metadata.current`, and `metadata profile current` shows the selection.
+`metadata profile show [name]` displays runtime settings and labels stored
+legacy identity fields as inactive.
 
 ## Event-Level Actor Identity Evidence
 
-Configured identity ≠ self-reported identity ≠ observed identity. An event carries
+An event carries
 `actor_identity` with an `observations` list and a derived `status`:
 `unknown`, `self_reported`, `observed`, or `conflicting`. No observations produces
 `unknown`. Conflicting observations are preserved; AIWF does not choose a winner.
@@ -110,11 +42,11 @@ An observation uses `source` and `method` to declare provenance:
 
 Optional fields include `agent`, `provider`, and `model`. `reasoning_effort` belongs
 only in runtime/host observations of execution configuration; actor self-reports
-do not require it. Identity evidence has no confidence score. Source labels are
-declared provenance, not authenticated model identity or provider verification.
+do not require it. Source and method describe the supplier's declaration. The
+whole-event status does not authenticate a source or establish which model ran.
 
-Integrations may supply observations directly per event. CLI users may supply
-transient JSON through the live process environment:
+Integrations can attach optional observations directly to an event. For a
+single CLI invocation, supply transient JSON through the process environment.
 
 ```bash
 AIWF_ACTOR_IDENTITY='{"observations":[{"source":"actor","method":"self_report","agent":"codex","provider":"openai","model":"example-model"}]}' \
@@ -122,38 +54,32 @@ AIWF_ACTOR_IDENTITY='{"observations":[{"source":"actor","method":"self_report","
   --command "pytest" --summary "Tests passed"
 ```
 
-`AIWF_ACTOR_IDENTITY` is never read from a profile, local metadata file, or repo
-`.env`. Missing or malformed input produces unknown identity (malformed input
-also emits a warning). Profile values go into `configured_context`, never into
-execution observations. Unknown or conflicting identity does not add a validation,
-review, authority, finalize-readiness, or finalize blocker.
+The input comes from the event or its live process. A persistent environment
+setting can pass stale observations to future invocations. With no identity
+input, AIWF records `unknown`. Malformed optional input also emits a warning.
+Validation, review authority, and finalize use their usual workflow evidence.
 
-## Optional Profile Migration
+## Optional profile migration
 
-Existing profiles remain usable without migration. To clean a selected profile:
+Profiles work after upgrade with their existing event logging settings.
+Use migration when you want to remove legacy assignments from a single
+profile. Omitting the name selects the active profile.
 
 ```bash
 ./aiwf profile migrate --dry-run
 ./aiwf profile migrate
-# Equivalent metadata namespace; name is optional and defaults to current profile.
 ./aiwf metadata profile migrate <name> --dry-run
 ```
 
-Migration uses the census-backed field classification. It removes only the six
-legacy attribution keys `AIWF_AGENT_TOOL`, `AIWF_MODEL_PROVIDER`, `AIWF_MODEL_NAME`,
-`AIWF_REASONING_EFFORT`, `AIWF_METADATA_SOURCE`, and `AIWF_METADATA_CONFIDENCE`; these have no
-remaining non-attribution runtime configuration responsibility. It preserves
-`AIWF_EVENT_LOG` and reports each preserved, removed, or reclassified field with
-its reason. It validates known values and repository-safe profile paths before
-atomically writing the selected profile. A malformed profile, duplicate key, or unknown field aborts without
-modification. Dry-run is read-only; repeated migration reports
-`No migration required.` without rewriting the profile. Historical events, task
-artifacts, finalized manifests, and other configuration files remain unchanged.
+Migration removes the original six profile attribution keys
+`AIWF_AGENT_TOOL`, `AIWF_MODEL_PROVIDER`, `AIWF_MODEL_NAME`,
+`AIWF_REASONING_EFFORT`, `AIWF_METADATA_SOURCE`, and
+`AIWF_METADATA_CONFIDENCE`. It accepts syntactically valid retired values
+without checking historical value lists. `AIWF_MODEL_CLASS` was a repo or
+shell setting and remains outside the profile migration allowlist.
 
-Migration preserves blank lines and standalone comment lines byte-for-byte.
-Assignment inline comments (for example, `AIWF_EVENT_LOG=1 # logging`) are rejected
-before modification: the legacy profile loader does not parse them as comments.
-Quoted values must contain only the value, with no trailing comment or other text.
-
-The [Actor Identity Design and Census](actor_identity_evidence_design.md) records
-the producer/consumer evidence behind the migration classification.
+Migration checks repository paths, preserves `AIWF_EVENT_LOG` and standalone
+comments byte-for-byte, and reports each planned action. An unknown key,
+duplicate assignment, malformed syntax, or invalid logging value aborts the
+operation before writing. Dry-run and repeated migrations of an already clean
+profile leave the files intact.

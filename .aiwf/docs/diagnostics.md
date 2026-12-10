@@ -114,28 +114,12 @@ related_tasks:
   - "014"
 ```
 
-## Metadata CLI Validation Hints
+## Runtime configuration diagnostics
 
-`./aiwf metadata validate` emits targeted guidance for configured context metadata:
-
-- `AIWF-META-001` for invalid `source`
-- `AIWF-META-002` for invalid `confidence`
-- `AIWF-META-003` for invalid `provider`
-- `AIWF-META-004` for invalid `tool`
-- `AIWF-META-012` for invalid `reasoning_effort`
-
-These command-level diagnostics include an `allowed-values` hint, for example:
-
-```bash
-./aiwf metadata allowed-values --field provider
-./aiwf metadata allowed-values --field tool
-./aiwf metadata allowed-values --field reasoning_effort
-```
-
-Use fallback values instead of inventing ad hoc identifiers:
-
-- providers: `local`, `self_hosted`, `custom`, `other`
-- tools: `custom_agent`, `script`, `manual`, `other`
+`./aiwf metadata validate` reports `AIWF-META-RUNTIME-001` if the effective
+`AIWF_EVENT_LOG` is outside the documented `0` and `1` values. It reports
+`AIWF-META-PROFILE-004` when the selected profile file is missing. Use
+`metadata status` to locate the effective setting.
 
 ## Usage
 Run diagnostics with:

@@ -294,23 +294,26 @@ def test_cancellation_reaps_original_runtime_without_replay(project, monkeypatch
     asyncio.run(run())
 
 
-def test_mutation_preserves_configured_host_metadata_without_attributing_a_worker(project, monkeypatch):
+@pytest.mark.parametrize("observations", [[], [{"source": "host", "method": "runtime_observation", "model": "declared-model"}]])
+def test_mutation_uses_only_optional_actor_identity_evidence(project, monkeypatch, observations):
     root, task = project
     monkeypatch.syspath_prepend(str(PACKAGE / "src"))
     from aiwf_mcp.runtime import BoundRepository
     monkeypatch.setenv("AIWF_AGENT_TOOL", "codex")
     monkeypatch.setenv("AIWF_REASONING_EFFORT", "high")
     monkeypatch.setenv("AIWF_MODEL_NAME", "synthetic-model")
-    monkeypatch.delenv("AIWF_ACTOR_IDENTITY", raising=False)
+    if observations:
+        monkeypatch.setenv("AIWF_ACTOR_IDENTITY", json.dumps({"observations": observations}))
+    else:
+        monkeypatch.delenv("AIWF_ACTOR_IDENTITY", raising=False)
     repo = BoundRepository(root, "fixture", 10, "read-write")
     result = asyncio.run(repo.mutate("record", ["--path", task, "--kind", "validation", "--result", "pass",
                                                 "--agent-channel"], task, ".aiwf/records"))
     assert result["operation_status"] == "succeeded"
     event = events(root / task / ".aiwf/events.jsonl")[-1]
-    assert event["configured_context"]["metadata"]["tool"] == "codex"
-    assert event["configured_context"]["metadata"]["reasoning_effort"] == "high"
-    assert event["configured_context"]["metadata"]["model_name"] == "synthetic-model"
-    assert "synthetic-model" not in json.dumps(event["actor_identity"])
+    assert event["schema_version"] == "aiwf-event-v0.5"
+    assert {"configured_context", "ai_agent", "model"}.isdisjoint(event)
+    assert event["actor_identity"] == {"observations": observations, "status": "observed" if observations else "unknown"}
 
 
 def test_older_query_contract_is_usable_without_writes(project):

@@ -20,7 +20,7 @@ export AIWF_PYTHON="$(command -v python3)"
 ./aiwf query context --full-workflow
 ```
 
-看到 `"execution": "ok"` 再繼續。本文使用 Core `1.7.17.post6` 與 Adapter `0.3.2`。如果 CLI 不認得 `query`，請先升級 Core。若回報 `AIWF-LOCK-UNSUPPORTED`，請依訊息中的原因，檢查執行 MCP 的環境看到的檔案系統、掛載位置與工作目錄。[支援的本機儲存環境](../cli_reference.md#concurrent-workflow-operations-and-recovery)
+看到 `"execution": "ok"` 再繼續。本文使用 Core `1.7.18` 與 Adapter `0.3.2`。建任務、記錄證據及完成審查都可以在模型身份未知時執行。如果 CLI 不認得 `query`，請先升級 Core。若回報 `AIWF-LOCK-UNSUPPORTED`，請依訊息中的原因，檢查執行 MCP 的環境看到的檔案系統、掛載位置與工作目錄。[支援的本機儲存環境](../cli_reference.md#concurrent-workflow-operations-and-recovery)
 
 ## 2. 取得並安裝 Adapter
 

@@ -96,6 +96,7 @@ When analyzing output, split data by:
 - `aiwf-event-v0.2`
 - `aiwf-event-v0.3`
 - `aiwf-event-v0.4`
+- `aiwf-event-v0.5`
 - actor identity evidence class (separate from configured model names)
 - domain automation work
 - workflow tooling work
@@ -105,21 +106,29 @@ When analyzing output, split data by:
 - Release baseline: [releases/v1.7.15.md](releases/v1.7.15.md)
 - Package Records release preparation: [releases/package_records_release_preparation.md](releases/package_records_release_preparation.md)
 
-## Dataset Actor Identity Normalization
+## Actor identity reports and exports
 
 ```bash
+./aiwf metadata report
 ./aiwf dataset export --output artifacts/workflow_dataset.json
+./aiwf export-experiment --path <task-path>
 ```
 
-Dataset version `2` includes a per-task `actor_identity_evidence` list, retaining
-identity provenance separately for every source event. New observations retain
-their source/method and classify as `runtime_observed`, `host_observed`,
-`self_reported`, `unknown`, or `conflicting`. Legacy `ai_agent` and model metadata
-classify as `configured_legacy`, with unverified execution attribution.
-Configured legacy hints never become observations, and equal model names never
-merge evidence classes. Mixed historical/new events can coexist in one dataset.
+Dataset v3 and Experiment v0.2 retain `actor_identity_evidence` for each
+event. `actor_identity.status` summarizes all identity claims. The
+`model_attribution` status and declared sources use only model-bearing
+observations. `legacy_configured_context` carries unverified settings found in
+historical events. A conflict retains its underlying claims.
 
-Dataset output is derived; exporting does not modify source tasks, events, or
-finalized manifests. Identity diagnostics remain non-blocking for closure.
-For model comparisons, failure rates, or compliance analysis, use the
-[Model Workflow Analysis Guide](model_workflow_analysis.md).
+`metadata report` counts task-local events. Under `actor_identity_evidence`,
+the identity and model status distributions count each event once. Class and
+declared source counts can include several entries for the same event. Model
+source counts include claims in conflicting events. The separate
+`legacy_configured_context` group counts historical settings, including how
+often a model hint was recorded.
+
+Experiment v0.2 summarizes the recorded workflow mode at task level. If no
+events are present, the mode is `unknown`, the source is `no_events`, and
+`consistent` is null. Package Records includes the Dataset v3 view and
+applies the existing event selection and redaction policy.
+[Model Workflow Analysis Guide](model_workflow_analysis.md)

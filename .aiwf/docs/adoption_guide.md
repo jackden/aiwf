@@ -138,6 +138,11 @@ does not merge, copy, overwrite, rename, or otherwise modify those directories.
 The installer creates only the AIWF-owned namespace and its empty workflow
 state directories.
 
+An installation is ready to record workflow evidence with unknown model
+identity. To enable optional command event logging across invocations, set
+`AIWF_EVENT_LOG=1` or create and select a logging profile.
+[Runtime configuration](metadata.md)
+
 Do not copy repo-local or generated state from another repository:
 
 - `.aiwf/records/`

@@ -201,13 +201,13 @@ public releases for adoption. Tool and protocol versions evolve independently.
 
 | Field | Value |
 | --- | --- |
-| Current Release | `1.7.17.post6` |
-| Tool Version | `1.7.17.post6` |
-| Workflow Protocol Version | `1.7.10` |
-| Latest Release Notes | [v1.7.17.post6](.aiwf/docs/releases/v1.7.17.post6.md) |
+| Current Release | `1.7.18` |
+| Tool Version | `1.7.18` |
+| Workflow Protocol Version | `1.7.11` |
+| Latest Release Notes | [v1.7.18](.aiwf/docs/releases/v1.7.18.md) |
 | GitHub Releases | [jackden/aiwf releases](https://github.com/jackden/aiwf/releases) |
 
-This tree pairs Core `1.7.17.post6` with adapter `0.3.2`. The `0.2.1`
+This tree pairs Core `1.7.18` with adapter `0.3.2`. The `0.2.1`
 adapter in the [post1 candidate notes](.aiwf/docs/releases/v1.7.17.post1.md)
 was the pairing recorded for that earlier candidate.
 

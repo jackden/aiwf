@@ -1,5 +1,8 @@
 # Actor Identity Evidence Semantic Migration
 
+AIWF 1.7.18 supersedes this design's active configured-attribution path.
+[Configured Attribution Retirement](configured_attribution_retirement.md)
+
 ## Census scope and baseline
 
 This is the Task 1 design and producer/consumer census, completed before changing

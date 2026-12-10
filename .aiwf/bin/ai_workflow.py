@@ -26,7 +26,7 @@ Commands:
   export-json [--path <path>]
   export-experiment --path <task_dir>
   report [--path <path>] [--format json|markdown]
-  metadata show|status|init|validate|allowed-values|report
+  metadata show|status|validate|report
   metadata profile create|list|use|current|show|migrate
   profile migrate [name] [--dry-run]
   agents print-block
@@ -121,17 +121,20 @@ SCHEMA_V16 = "ai-workflow-v1.6"
 SCHEMA_V17 = "ai-workflow-v1.7"
 CURRENT_SCHEMA_VERSION = SCHEMA_V17
 SUPPORTED_SCHEMA_VERSIONS = {SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17}
-WORKFLOW_PROTOCOL_VERSION = "1.7.10"
-AIWF_TOOL_VERSION = "1.7.17.post6"
+WORKFLOW_PROTOCOL_VERSION = "1.7.11"
+AIWF_TOOL_VERSION = "1.7.18"
 MCP_SETUP_HINT = "To connect an MCP client, see .aiwf/docs/examples/mcp_setup.md"
 QUERY_CONTRACT_VERSION = 1
 MUTATION_CONTRACT_VERSION = 1
 MUTATION_OPERATIONS = ("new-task", "guard", "transition", "sync-index", "record", "finalize", "correct-finalized")
-AIWF_EVENT_SCHEMA_VERSION = "aiwf-event-v0.4"
-AIWF_EVIDENCE_EVENT_SCHEMA_VERSION = "aiwf-event-v0.4"
-KNOWN_EVENT_SCHEMA_VERSIONS = {"legacy", "aiwf-event-v0.1", "aiwf-event-v0.2", "aiwf-event-v0.3", AIWF_EVIDENCE_EVENT_SCHEMA_VERSION}
-AIWF_EXPERIMENT_SCHEMA_VERSION = "aiwf-experiment-v0.1"
-AIWF_DATASET_SCHEMA_VERSION = "2"
+AIWF_EVENT_SCHEMA_VERSION = "aiwf-event-v0.5"
+AIWF_EVIDENCE_EVENT_SCHEMA_VERSION = AIWF_EVENT_SCHEMA_VERSION
+LEGACY_EVENT_SCHEMA_VERSIONS = frozenset({
+    "legacy", "aiwf-event-v0.1", "aiwf-event-v0.2", "aiwf-event-v0.3", "aiwf-event-v0.4",
+})
+KNOWN_EVENT_SCHEMA_VERSIONS = LEGACY_EVENT_SCHEMA_VERSIONS | {AIWF_EVENT_SCHEMA_VERSION}
+AIWF_EXPERIMENT_SCHEMA_VERSION = "aiwf-experiment-v0.2"
+AIWF_DATASET_SCHEMA_VERSION = "3"
 AIWF_PACKAGE_RECORDS_MANIFEST_SCHEMA_VERSION = "aiwf-package-records-manifest-v1"
 AIWF_PACKAGE_RECORDS_PACKAGE_VERSION = "1"
 AIWF_PACKAGE_RECORDS_HASH_POLICY = "aiwf-package-records-v1"
@@ -360,237 +363,10 @@ EXPORT_CAPABILITIES = {
 ENV_DEFAULTS = {
     "AIWF_EVENT_LOG": "0",
     "AIWF_WORKFLOW_MODE": "unknown",
-    "AIWF_MODEL_NAME": "unknown",
-    "AIWF_MODEL_CLASS": "unknown",
-    "AIWF_MODEL_PROVIDER": "unknown",
     "AIWF_ACTOR": "tool",
 }
 AIWF_PROFILE_RUNTIME_OPTIONS = ("AIWF_EVENT_LOG",)
 METADATA_PROFILE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_]*$")
-AI_AGENT_METADATA_DEFAULT = {
-    "tool": "unknown",
-    "provider": "unknown",
-    "model_name": "unknown",
-    "reasoning_effort": "unknown",
-    "source": "unknown",
-    "confidence": "low",
-}
-AI_AGENT_METADATA_ENV_MAP = {
-    "tool": "AIWF_AGENT_TOOL",
-    "provider": "AIWF_MODEL_PROVIDER",
-    "model_name": "AIWF_MODEL_NAME",
-    "reasoning_effort": "AIWF_REASONING_EFFORT",
-    "source": "AIWF_METADATA_SOURCE",
-    "confidence": "AIWF_METADATA_CONFIDENCE",
-}
-METADATA_FIELDS = (
-    "tool",
-    "provider",
-    "model_name",
-    "reasoning_effort",
-    "source",
-    "confidence",
-)
-METADATA_DISPLAY_FIELDS = (
-    ("Tool", "tool"),
-    ("Provider", "provider"),
-    ("Model", "model_name"),
-    ("Reasoning Effort", "reasoning_effort"),
-    ("Source", "source"),
-    ("Confidence", "confidence"),
-)
-ENV_KEY_TO_METADATA_FIELD = {env_key: field for field, env_key in AI_AGENT_METADATA_ENV_MAP.items()}
-METADATA_INIT_FIELD_HELP_TOKENS = frozenset({"?", ":list", ":help", "L", "l"})
-METADATA_INIT_ALL_HELP_TOKENS = frozenset({":all"})
-ALLOWED_METADATA_SOURCE = {"unknown", "explicit_env", "shell_env", "local_env", "profile"}
-ALLOWED_METADATA_CONFIDENCE = {"low", "medium", "high"}
-ALLOWED_METADATA_PROVIDER = {
-    "unknown",
-    "openai",
-    "anthropic",
-    "google",
-    "azure",
-    "aws",
-    "bedrock",
-    "vertex",
-    "deepseek",
-    "mistral",
-    "cohere",
-    "groq",
-    "together",
-    "fireworks",
-    "perplexity",
-    "xai",
-    "openrouter",
-    "huggingface",
-    "ollama",
-    "qwen",
-    "alibaba",
-    "baidu",
-    "zhipu",
-    "moonshot",
-    "minimax",
-    "yi",
-    "bytedance",
-    "volcengine",
-    "siliconflow",
-    "github",
-    "local",
-    "self_hosted",
-    "custom",
-    "other",
-}
-ALLOWED_METADATA_TOOL = {
-    "unknown",
-    "codex",
-    "chatgpt",
-    "copilot",
-    "cursor",
-    "cline",
-    "claude_code",
-    "aider",
-    "continue",
-    "openhands",
-    "opencode",
-    "roo_code",
-    "windsurf",
-    "trae",
-    "kiro",
-    "devin",
-    "gemini_cli",
-    "qoder",
-    "custom_agent",
-    "script",
-    "manual",
-    "other",
-}
-ALLOWED_METADATA_REASONING_EFFORT = {"unknown", "none", "low", "medium", "high", "veryhigh", "auto"}
-METADATA_VALUE_REGISTRY: dict[str, dict[str, Any]] = {
-    "tool": {
-        "default": "unknown",
-        "values": ALLOWED_METADATA_TOOL,
-        "description": "Configured AI tool context; not evidence of the actor that executed an event.",
-        "notes": "Use `custom_agent`, `script`, `manual`, or `other` for unlisted tools.",
-        "value_descriptions": {
-            "unknown": "Tool is not known.",
-            "codex": "OpenAI Codex / Codex CLI / Codex agent.",
-            "chatgpt": "ChatGPT UI.",
-            "copilot": "GitHub Copilot or Copilot agent.",
-            "cursor": "Cursor.",
-            "cline": "Cline.",
-            "claude_code": "Claude Code.",
-            "aider": "Aider.",
-            "continue": "Continue.",
-            "openhands": "OpenHands.",
-            "opencode": "OpenCode.",
-            "roo_code": "Roo Code.",
-            "windsurf": "Windsurf.",
-            "trae": "Trae.",
-            "kiro": "Kiro.",
-            "devin": "Devin.",
-            "gemini_cli": "Gemini CLI.",
-            "qoder": "Qoder.",
-            "custom_agent": "Self-developed or wrapped agent.",
-            "script": "Script-generated metadata.",
-            "manual": "Manually authored by a human.",
-            "other": "Other unlisted tool.",
-        },
-    },
-    "provider": {
-        "default": "unknown",
-        "values": ALLOWED_METADATA_PROVIDER,
-        "description": "Configured model provider context; not an observed execution provider.",
-        "notes": "Use `local`, `self_hosted`, `custom`, or `other` for unlisted providers.",
-        "value_descriptions": {
-            "unknown": "Provider is not known.",
-            "openai": "OpenAI.",
-            "anthropic": "Anthropic Claude.",
-            "google": "Google AI / Gemini.",
-            "azure": "Azure OpenAI.",
-            "aws": "AWS AI services.",
-            "bedrock": "AWS Bedrock.",
-            "vertex": "Google Vertex AI.",
-            "deepseek": "DeepSeek.",
-            "mistral": "Mistral.",
-            "cohere": "Cohere.",
-            "groq": "Groq.",
-            "together": "Together AI.",
-            "fireworks": "Fireworks AI.",
-            "perplexity": "Perplexity.",
-            "xai": "xAI / Grok.",
-            "openrouter": "OpenRouter.",
-            "huggingface": "Hugging Face.",
-            "ollama": "Ollama local inference.",
-            "qwen": "Qwen model family.",
-            "alibaba": "Alibaba Cloud / Qwen provider context.",
-            "baidu": "Baidu / Wenxin.",
-            "zhipu": "Zhipu / GLM.",
-            "moonshot": "Moonshot / Kimi.",
-            "minimax": "MiniMax.",
-            "yi": "01.AI / Yi.",
-            "bytedance": "ByteDance AI services.",
-            "volcengine": "Volcengine / Doubao provider context.",
-            "siliconflow": "SiliconFlow.",
-            "github": "GitHub Models.",
-            "local": "Local model runtime.",
-            "self_hosted": "Self-hosted model service.",
-            "custom": "Custom provider.",
-            "other": "Other unlisted provider.",
-        },
-    },
-    "model_name": {
-        "default": "unknown",
-        "values": None,
-        "description": "Configured free-text model name, for example `deepseek-v4-flash`; not execution identity.",
-        "notes": "No allow-list is used because model names change frequently.",
-    },
-    "reasoning_effort": {
-        "default": "unknown",
-        "values": ALLOWED_METADATA_REASONING_EFFORT,
-        "description": "Configured reasoning effort hint; not observed execution configuration or a model quality score.",
-        "value_descriptions": {
-            "unknown": "Not recorded or unknown.",
-            "none": "Tool/model has no reasoning effort concept.",
-            "low": "Low reasoning effort.",
-            "medium": "Medium reasoning effort.",
-            "high": "High reasoning effort.",
-            "auto": "Tool or provider decides automatically.",
-        },
-    },
-    "source": {
-        "default": "explicit_env",
-        "values": ALLOWED_METADATA_SOURCE,
-        "description": "Where AIWF obtained the metadata.",
-        "value_descriptions": {
-            "unknown": "Source cannot be determined.",
-            "explicit_env": "User explicitly configured metadata through env/init.",
-            "shell_env": "Read from current shell environment variables.",
-            "local_env": "Read from `.aiwf/metadata.local.env`.",
-            "profile": "Read from `.aiwf/metadata_profiles/<name>.env`.",
-        },
-    },
-    "confidence": {
-        "default": "medium",
-        "values": ALLOWED_METADATA_CONFIDENCE,
-        "description": "Legacy configured metadata confidence; never actor identity confidence or execution verification.",
-        "value_descriptions": {
-            "low": "Metadata attribution is uncertain.",
-            "medium": "Metadata attribution has a clear source but is not fully verified.",
-            "high": "Metadata attribution was explicitly configured or profile-backed.",
-        },
-    },
-}
-METADATA_FALLBACK_HINTS = {
-    "provider": "Fallback values for unlisted providers: local, self_hosted, custom, other",
-    "tool": "Fallback values for unlisted tools: custom_agent, script, manual, other",
-}
-METADATA_VALIDATION_DIAGNOSTICS = {
-    "AIWF-META-001": "Invalid metadata source",
-    "AIWF-META-002": "Invalid confidence value",
-    "AIWF-META-003": "Invalid provider value",
-    "AIWF-META-004": "Invalid agent tool value",
-    "AIWF-META-012": "Invalid reasoning_effort value",
-}
 AGENTS_BLOCK_BEGIN = "<!-- AIWF:BEGIN -->"
 AGENTS_BLOCK_END = "<!-- AIWF:END -->"
 
@@ -946,10 +722,6 @@ def load_aiwf_env(root: Path) -> dict[str, str]:
     return {key: value.value for key, value in resolved.items()}
 
 
-def _metadata_local_env_path(root: Path) -> Path:
-    return root / ".aiwf" / "metadata.local.env"
-
-
 def _metadata_current_profile_path(root: Path) -> Path:
     return root / ".aiwf" / "metadata.current"
 
@@ -960,30 +732,6 @@ def _metadata_profiles_dir(root: Path) -> Path:
 
 def _metadata_profile_path(root: Path, name: str) -> Path:
     return _metadata_profiles_dir(root) / f"{name}.env"
-
-
-def _extract_ai_agent_metadata_fields(values: dict[str, str]) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for field, env_key in AI_AGENT_METADATA_ENV_MAP.items():
-        raw_value = values.get(env_key)
-        if raw_value is None:
-            continue
-        value = str(raw_value).strip()
-        if value:
-            out[field] = value
-    return out
-
-
-def _normalize_ai_agent_metadata(metadata: dict[str, str]) -> dict[str, str]:
-    normalized = dict(AI_AGENT_METADATA_DEFAULT)
-    for field in AI_AGENT_METADATA_DEFAULT:
-        raw_value = metadata.get(field)
-        if raw_value is None:
-            continue
-        value = str(raw_value).strip()
-        if value:
-            normalized[field] = value
-    return normalized
 
 
 def _active_metadata_profile_name(root: Path) -> Optional[str]:
@@ -1005,66 +753,7 @@ def _metadata_source_record(value: str, layer: str, path: str) -> MetadataValueS
 def _metadata_source_label(record: MetadataValueSource) -> str:
     if record.source_layer == "shell_env":
         return "shell env"
-    if record.source_layer == "local_env":
-        return ".aiwf/metadata.local.env"
     return record.source_path
-
-
-def _metadata_sources_are_uniform(sources: Mapping[str, MetadataValueSource]) -> bool:
-    values = list(sources.values())
-    if not values:
-        return True
-    first = (values[0].source_layer, values[0].source_path)
-    return all((value.source_layer, value.source_path) == first for value in values[1:])
-
-
-def _metadata_resolution_summary(
-    resolved: Mapping[str, MetadataValueSource],
-    *,
-    active_profile_exists: bool,
-) -> str:
-    if not _metadata_sources_are_uniform(resolved):
-        return "effective metadata has mixed sources."
-    source = next(iter(resolved.values()))
-    if source.source_layer == "active_profile":
-        return "effective metadata comes from active profile."
-    if source.source_layer == "local_env":
-        if active_profile_exists:
-            return "effective metadata is overridden by .aiwf/metadata.local.env."
-        return "effective metadata comes from .aiwf/metadata.local.env."
-    if source.source_layer == "shell_env":
-        return "effective metadata is overridden by shell env."
-    if source.source_layer == "default":
-        return "effective metadata comes from built-in defaults."
-    return f"effective metadata comes from {_metadata_source_label(source)}."
-
-
-def _print_effective_metadata_with_sources(
-    resolved: Mapping[str, MetadataValueSource],
-    *,
-    active_profile: Optional[str],
-    active_profile_exists: bool,
-    include_active_profile: bool = True,
-    include_resolution: bool = True,
-    include_source: bool = True,
-    include_values: bool = True,
-    indent: str = "",
-) -> None:
-    uniform = _metadata_sources_are_uniform(resolved)
-    if include_active_profile:
-        print(f"{indent}Active Profile: {active_profile or 'none'}")
-    if include_resolution:
-        print(f"{indent}Resolution: {_metadata_resolution_summary(resolved, active_profile_exists=active_profile_exists)}")
-    if uniform and include_source:
-        source = next(iter(resolved.values()))
-        print(f"{indent}Source: {_metadata_source_label(source)}")
-    if not include_values:
-        return
-    for label, field in METADATA_DISPLAY_FIELDS:
-        record = resolved[field]
-        print(f"{indent}{'  ' if indent == '' else ''}{label}: {record.value}")
-        if not uniform:
-            print(f"{indent}{'    ' if indent == '' else '  '}from: {_metadata_source_label(record)}")
 
 
 def _current_profile_state(root: Path) -> dict[str, Any]:
@@ -1108,40 +797,6 @@ def _current_profile_state(root: Path) -> dict[str, Any]:
     }
 
 
-def resolve_ai_agent_metadata_with_sources(
-    root: Path,
-    *,
-    shell_env: Optional[Mapping[str, str]] = None,
-) -> dict[str, MetadataValueSource]:
-    resolved = {
-        field: _metadata_source_record(AI_AGENT_METADATA_DEFAULT[field], "default", "built-in default")
-        for field in AI_AGENT_METADATA_DEFAULT
-    }
-
-    profile_state = _current_profile_state(root)
-    if profile_state.get("name") and profile_state.get("exists") and profile_state.get("path") is not None:
-        profile_data = _parse_simple_env_file(profile_state["path"])
-        for field, value in _extract_ai_agent_metadata_fields(profile_data).items():
-            resolved[field] = _metadata_source_record(value, "active_profile", rel(root, profile_state["path"]))
-
-    local_path = _metadata_local_env_path(root)
-    local_data = _parse_simple_env_file(local_path)
-    for field, value in _extract_ai_agent_metadata_fields(local_data).items():
-        resolved[field] = _metadata_source_record(value, "local_env", rel(root, local_path))
-
-    shell_source = shell_env if shell_env is not None else os.environ
-    shell_fields = _extract_ai_agent_metadata_fields({key: str(value) for key, value in shell_source.items()})
-    for field, value in shell_fields.items():
-        resolved[field] = _metadata_source_record(value, "shell_env", "environment")
-
-    return {field: _metadata_source_record(value.value, value.source_layer, value.source_path) for field, value in resolved.items()}
-
-
-def resolve_ai_agent_metadata(root: Path, shell_env: Optional[dict[str, str]] = None) -> dict[str, str]:
-    resolved = resolve_ai_agent_metadata_with_sources(root, shell_env=shell_env)
-    return _normalize_ai_agent_metadata({field: record.value for field, record in resolved.items()})
-
-
 def resolve_aiwf_runtime_options_with_sources(
     root: Path,
     *,
@@ -1171,80 +826,6 @@ def resolve_aiwf_runtime_options_with_sources(
             resolved[option] = _metadata_source_record(str(shell_source[option]), "shell_env", "environment")
 
     return resolved
-
-
-def format_allowed_values(field: str) -> str:
-    registry = METADATA_VALUE_REGISTRY[field]
-    values = registry.get("values")
-    if values is None:
-        return "free text"
-    return ", ".join(sorted(values))
-
-
-def metadata_field_default(field: str) -> str:
-    return str(METADATA_VALUE_REGISTRY[field]["default"])
-
-
-def metadata_allowed_values_hint(field: str) -> str:
-    return f"Run `./aiwf metadata allowed-values --field {field}` to see valid values and descriptions."
-
-
-def _metadata_prompt_defaults(*, source_default: Optional[str] = None) -> dict[str, str]:
-    defaults = {field: metadata_field_default(field) for field in METADATA_FIELDS}
-    if source_default is not None:
-        defaults["source"] = source_default
-    return defaults
-
-
-def _seed_profile_metadata_defaults(resolved: dict[str, str]) -> dict[str, str]:
-    seeded = _metadata_prompt_defaults(source_default="profile")
-    for field in ("tool", "provider", "model_name", "reasoning_effort"):
-        value = str(resolved.get(field, "")).strip()
-        if value and value != AI_AGENT_METADATA_DEFAULT[field]:
-            seeded[field] = value
-    confidence = str(resolved.get("confidence", "")).strip()
-    if confidence and confidence in ALLOWED_METADATA_CONFIDENCE and confidence != AI_AGENT_METADATA_DEFAULT["confidence"]:
-        seeded["confidence"] = confidence
-    return seeded
-
-
-def _metadata_invalid_value_message(field: str, value: str) -> str:
-    lines = [
-        f"Invalid {field} value: {value or '(empty)'}",
-        "Suggested Fix:",
-        f"Use one of the allowed {field} values. Run:",
-        f"  ./aiwf metadata allowed-values --field {field}",
-    ]
-    fallback = METADATA_FALLBACK_HINTS.get(field)
-    if fallback:
-        lines.append(fallback)
-    return "\n".join(lines)
-
-
-def _metadata_validation_errors(metadata: dict[str, str]) -> list[tuple[str, str]]:
-    diagnostics: list[tuple[str, str]] = []
-
-    source = str(metadata.get("source", "unknown")).strip()
-    if source not in ALLOWED_METADATA_SOURCE:
-        diagnostics.append(("AIWF-META-001", _metadata_invalid_value_message("source", source)))
-
-    confidence = str(metadata.get("confidence", "low")).strip()
-    if confidence not in ALLOWED_METADATA_CONFIDENCE:
-        diagnostics.append(("AIWF-META-002", _metadata_invalid_value_message("confidence", confidence)))
-
-    provider = str(metadata.get("provider", "unknown")).strip()
-    if provider not in ALLOWED_METADATA_PROVIDER:
-        diagnostics.append(("AIWF-META-003", _metadata_invalid_value_message("provider", provider)))
-
-    tool = str(metadata.get("tool", "unknown")).strip()
-    if tool not in ALLOWED_METADATA_TOOL:
-        diagnostics.append(("AIWF-META-004", _metadata_invalid_value_message("tool", tool)))
-
-    reasoning_effort = str(metadata.get("reasoning_effort", "unknown")).strip()
-    if reasoning_effort not in ALLOWED_METADATA_REASONING_EFFORT:
-        diagnostics.append(("AIWF-META-012", _metadata_invalid_value_message("reasoning_effort", reasoning_effort)))
-
-    return diagnostics
 
 
 def _runtime_option_validation_errors(options: Mapping[str, MetadataValueSource]) -> list[tuple[str, str]]:
@@ -1281,98 +862,6 @@ def _dangling_profile_warning(root: Path) -> Optional[str]:
     )
 
 
-def _profile_metadata_values(path: Path) -> dict[str, str]:
-    return _normalize_ai_agent_metadata(_extract_ai_agent_metadata_fields(_parse_simple_env_file(path)))
-
-
-def _profile_runtime_options(path: Path) -> dict[str, str]:
-    data = _parse_simple_env_file(path)
-    return {name: data[name] for name in AIWF_PROFILE_RUNTIME_OPTIONS if name in data}
-
-
-def _metadata_to_env_lines(metadata: dict[str, str]) -> list[str]:
-    normalized = _normalize_ai_agent_metadata(metadata)
-    lines = []
-    for field, env_key in AI_AGENT_METADATA_ENV_MAP.items():
-        lines.append(f"{env_key}={normalized[field]}")
-    return lines
-
-
-def _is_metadata_init_field_help_token(value: str) -> bool:
-    return value.strip() in METADATA_INIT_FIELD_HELP_TOKENS
-
-
-def _is_metadata_init_all_help_token(value: str) -> bool:
-    return value.strip() in METADATA_INIT_ALL_HELP_TOKENS
-
-
-def _print_metadata_allowed_values_for_env_key(env_key: str) -> None:
-    field = ENV_KEY_TO_METADATA_FIELD.get(env_key)
-    if field is None:
-        print(f"Allowed values unavailable for {env_key}.")
-        return
-    spec = METADATA_VALUE_REGISTRY[field]
-    print(f"Allowed values for {env_key}:")
-    values = spec.get("values")
-    if values is None:
-        print("  This field may be free-form or model-specific.")
-    else:
-        for value in sorted(values):
-            print(f"  {value}")
-    print("Description:")
-    print(f"  {spec.get('description')}")
-    if spec.get("notes"):
-        print("Notes:")
-        print(f"  {spec.get('notes')}")
-    print("Current default:")
-    print(f"  {spec.get('default')}")
-
-
-def _prompt_metadata_value(prompt: str, default: str) -> str:
-    while True:
-        try:
-            raw = input(f"{prompt} [{default}] (? for allowed values): ")
-        except EOFError:
-            return default
-        value = raw.strip()
-        if _is_metadata_init_field_help_token(value):
-            _print_metadata_allowed_values_for_env_key(prompt)
-            continue
-        if _is_metadata_init_all_help_token(value):
-            print_metadata_allowed_values()
-            continue
-        return value or default
-
-
-def print_metadata_allowed_values(field: Optional[str] = None) -> int:
-    fields = [field] if field else list(METADATA_FIELDS)
-    for name in fields:
-        if name not in METADATA_VALUE_REGISTRY:
-            print(f"[ERROR] unknown metadata field: {name}")
-            print("Allowed fields: " + ", ".join(METADATA_VALUE_REGISTRY.keys()))
-            return 2
-        spec = METADATA_VALUE_REGISTRY[name]
-        print(name)
-        print(f"  default: {spec.get('default')}")
-        print(f"  description: {spec.get('description')}")
-        if spec.get("notes"):
-            print(f"  notes: {spec.get('notes')}")
-        values = spec.get("values")
-        if values is None:
-            print("  allowed: free text")
-        else:
-            print("  allowed:")
-            value_descriptions = spec.get("value_descriptions", {})
-            for value in sorted(values):
-                desc = value_descriptions.get(value)
-                if desc:
-                    print(f"    {value:<14} - {desc}")
-                else:
-                    print(f"    {value}")
-        print()
-    return 0
-
-
 def _iter_all_task_dirs(root: Path) -> list[Path]:
     layout = load_aiwf_config(root).layout
     task_dirs: list[Path] = []
@@ -1389,32 +878,6 @@ def _iter_all_task_dirs(root: Path) -> list[Path]:
                 seen.add(key)
                 task_dirs.append(task_dir)
     return task_dirs
-
-
-def _extract_event_ai_agent(event: dict[str, Any]) -> dict[str, str]:
-    """Read configured metadata only, including historical attribution envelopes."""
-    configured = event.get("configured_context")
-    if isinstance(configured, dict) and isinstance(configured.get("metadata"), dict):
-        return _normalize_ai_agent_metadata(configured["metadata"])
-    if isinstance(event.get("ai_agent"), dict):
-        metadata = {
-            "tool": str(event["ai_agent"].get("tool", "unknown")),
-            "provider": str(event["ai_agent"].get("provider", "unknown")),
-            "model_name": str(event["ai_agent"].get("model_name", "unknown")),
-            "reasoning_effort": str(event["ai_agent"].get("reasoning_effort", "unknown")),
-            "source": str(event["ai_agent"].get("source", "unknown")),
-            "confidence": str(event["ai_agent"].get("confidence", "low")),
-        }
-        return _normalize_ai_agent_metadata(metadata)
-    model_payload = event.get("model")
-    if isinstance(model_payload, dict):
-        return _normalize_ai_agent_metadata(
-            {
-                "provider": str(model_payload.get("provider", "unknown")),
-                "model_name": str(model_payload.get("name", "unknown")),
-            }
-        )
-    return dict(AI_AGENT_METADATA_DEFAULT)
 
 
 def _unknown_actor_identity() -> dict[str, Any]:
@@ -1486,61 +949,54 @@ def _resolve_event_actor_identity(actor_identity: Any = None) -> dict[str, Any]:
     return identity
 
 
-def _configured_event_context(root: Path, context: Mapping[str, Any]) -> dict[str, Any]:
-    resolved = resolve_ai_agent_metadata_with_sources(root)
-    return {
-        "metadata": _normalize_ai_agent_metadata({field: record.value for field, record in resolved.items()}),
-        "metadata_sources": {
-            field: {"layer": record.source_layer, "path": record.source_path}
-            for field, record in resolved.items()
-        },
-        "model": dict(context["model"]),
-    }
+def _model_attribution(observations: Sequence[Mapping[str, str]]) -> dict[str, Any]:
+    model_rows = [row for row in observations if "model" in row]
+    sources = sorted({row["source"] for row in model_rows})
+    if len({row["model"] for row in model_rows}) > 1:
+        status = "conflicting"
+    elif any(source in {"host", "runtime"} for source in sources):
+        status = "declared_observation"
+    elif sources:
+        status = "self_reported"
+    else:
+        status = "unknown"
+    return {"status": status, "declared_sources": sources}
 
 
 def _event_actor_identity_evidence(event: Mapping[str, Any]) -> dict[str, Any]:
-    """A qualified analytical view; never upgrades legacy configured attribution."""
-    configured = event.get("configured_context")
-    if not isinstance(configured, Mapping):
-        configured = {
-            field: dict(event[field])
-            for field in ("ai_agent", "model")
-            if isinstance(event.get(field), Mapping)
-        }
-    else:
-        configured = dict(configured)
+    """Retain declared observations and qualify model claims independently."""
+    schema = str(event.get("schema_version", "legacy"))
     error = None
     if "actor_identity" in event:
         identity, error = _normalize_actor_identity(event["actor_identity"])
     else:
         identity = _unknown_actor_identity()
+    observations = identity["observations"]
     status = identity["status"]
-    legacy_configured = (
-        str(event.get("schema_version", "legacy")) != AIWF_EVIDENCE_EVENT_SCHEMA_VERSION
-        and any(isinstance(event.get(field), Mapping) for field in ("ai_agent", "model"))
-    )
-    if status == "conflicting":
-        classes = ["conflicting"]
-    elif status == "observed":
-        classes = sorted({
-            f"{row['source']}_observed" if row["source"] in {"host", "runtime"} else "self_reported"
-            for row in identity["observations"]
-        })
-    elif status == "self_reported":
-        classes = ["self_reported"]
+    if status in {"conflicting", "unknown"}:
+        classes = [status]
     else:
-        classes = ["configured_legacy" if legacy_configured else "unknown"]
+        classes = sorted({
+            "self_reported" if row["source"] == "actor" else f"{row['source']}_observed"
+            for row in observations
+        })
     out = {
         "event_type": _event_type(dict(event)),
-        "schema_version": str(event.get("schema_version", "legacy")),
+        "schema_version": schema,
         "actor_identity": identity,
         "evidence_classes": classes,
-        "execution_attribution": "unverified" if classes == ["configured_legacy"] else status,
-        "configured_context": configured,
+        "model_attribution": _model_attribution(observations),
     }
-    if legacy_configured:
-        agent = event.get("ai_agent")
-        out["configured_source"] = "legacy_profile" if isinstance(agent, Mapping) and agent.get("source") == "profile" else "legacy_configured"
+    if schema in LEGACY_EVENT_SCHEMA_VERSIONS:
+        configured = event.get("configured_context")
+        if not isinstance(configured, Mapping) or not configured:
+            configured = {
+                field: dict(event[field])
+                for field in ("ai_agent", "model")
+                if isinstance(event.get(field), Mapping) and event[field]
+            }
+        if configured:
+            out["legacy_configured_context"] = dict(configured)
     if error:
         out["identity_warning"] = error
     return out
@@ -1551,15 +1007,10 @@ def aiwf_event_logging_enabled(env: dict[str, str]) -> bool:
     return value in {"1", "true", "yes"}
 
 
-def build_event_context(env: dict[str, str]) -> dict[str, Any]:
+def build_event_context(env: dict[str, str]) -> dict[str, str]:
     return {
         "workflow_mode": str(env.get("AIWF_WORKFLOW_MODE", "unknown")),
         "actor": str(env.get("AIWF_ACTOR", "tool")),
-        "model": {
-            "name": str(env.get("AIWF_MODEL_NAME", "unknown")),
-            "class": str(env.get("AIWF_MODEL_CLASS", "unknown")),
-            "provider": str(env.get("AIWF_MODEL_PROVIDER", "unknown")),
-        },
     }
 
 
@@ -6132,7 +5583,6 @@ def append_aiwf_event(
         "task_path": rel(root, task_dir),
         "workflow_mode": context["workflow_mode"],
         "actor": context["actor"],
-        "configured_context": _configured_event_context(root, context),
         "actor_identity": _resolve_event_actor_identity(actor_identity),
         "result": result_payload,
         "diagnostics": diagnostics_summary,
@@ -7282,11 +6732,10 @@ def _append_evidence_event(root: Path, task_dir: Path, event: dict[str, Any], *,
     payload = event.get("payload")
     if isinstance(payload, dict):
         payload_data = dict(payload)
+        for field in ("ai_agent", "actor_identity", "configured_context"):
+            payload_data.pop(field, None)
     else:
         payload_data = _event_payload_from_legacy(event)
-    for field in ("ai_agent", "model", "actor_identity", "configured_context"):
-        payload_data.pop(field, None)
-
     normalized = {
         "schema_version": AIWF_EVIDENCE_EVENT_SCHEMA_VERSION,
         "timestamp": _now_iso_timestamp(),
@@ -7297,7 +6746,6 @@ def _append_evidence_event(root: Path, task_dir: Path, event: dict[str, Any], *,
         "task_path": rel(root, task_dir),
         "actor": context["actor"],
         "workflow_mode": context["workflow_mode"],
-        "configured_context": _configured_event_context(root, context),
         "actor_identity": _resolve_event_actor_identity(actor_identity),
         "result": {"status": result_status},
         "payload": payload_data,
@@ -7306,56 +6754,20 @@ def _append_evidence_event(root: Path, task_dir: Path, event: dict[str, Any], *,
         if field_name in event:
             normalized[field_name] = event[field_name]
     for key, value in payload_data.items():
-        normalized.setdefault(key, value)
+        if key != "model":
+            normalized.setdefault(key, value)
     _append_raw_event(root, task_dir, normalized)
 
 
-def _derive_experiment_context_from_events(events: Sequence[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    rows: list[tuple[str, str, str, str]] = []
-    for event in events:
-        if not isinstance(event, dict):
-            continue
-        workflow_mode = str(event.get("workflow_mode", "unknown"))
-        configured = event.get("configured_context")
-        model = configured.get("model", {}) if isinstance(configured, Mapping) else event.get("model", {})
-        if not isinstance(model, dict):
-            model = {}
-        row = (
-            workflow_mode,
-            str(model.get("name", "unknown")),
-            str(model.get("class", "unknown")),
-            str(model.get("provider", "unknown")),
-        )
-        rows.append(row)
-    if not rows:
-        return None
-    first = rows[0]
-    consistent = all(item == first for item in rows)
-    if consistent:
-        workflow_mode, name, cls, provider = first
-        return {
-            "workflow_mode": workflow_mode,
-            "model": {
-                "name": name,
-                "class": cls,
-                "provider": provider,
-            },
-            "source": "events",
-            "consistent": True,
-            "semantics": "configured_context_only",
-            "execution_attribution": "unverified",
-        }
+def _derive_experiment_context_from_events(events: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    if not events:
+        return {"workflow_mode": "unknown", "source": "no_events", "consistent": None}
+    modes = {str(event.get("workflow_mode", "unknown")) for event in events}
+    consistent = len(modes) == 1
     return {
-        "workflow_mode": "mixed",
-        "model": {
-            "name": "mixed",
-            "class": "mixed",
-            "provider": "mixed",
-        },
+        "workflow_mode": next(iter(modes)) if consistent else "mixed",
         "source": "events",
-        "consistent": False,
-        "semantics": "configured_context_only",
-        "execution_attribution": "unverified",
+        "consistent": consistent,
     }
 
 
@@ -7376,20 +6788,6 @@ def export_experiment_command(root: Path, raw_target: str) -> int:
             f"WARN: skipped {malformed_count} malformed event line(s) in {rel(root, _task_event_log_path(target))}",
             file=sys.stderr,
         )
-    event_context = _derive_experiment_context_from_events(events)
-    if event_context is None:
-        env = load_aiwf_env(root)
-        env_context = build_event_context(env)
-        context = {
-            "workflow_mode": env_context["workflow_mode"],
-            "model": env_context["model"],
-            "source": "current_env",
-            "consistent": True,
-            "semantics": "configured_context_only",
-            "execution_attribution": "unverified",
-        }
-    else:
-        context = event_context
     doctor_events = [e for e in events if e.get("command") == "doctor"]
     check_events = [e for e in events if e.get("command") == "check"]
     finalize_dry_run_events = [e for e in events if e.get("command") == "finalize_dry_run"]
@@ -7426,7 +6824,7 @@ def export_experiment_command(root: Path, raw_target: str) -> int:
     payload = {
         "schema_version": AIWF_EXPERIMENT_SCHEMA_VERSION,
         "task": {"path": rel(root, target)},
-        "context": context,
+        "context": _derive_experiment_context_from_events(events),
         "actor_identity_evidence": [_event_actor_identity_evidence(event) for event in events],
         "run_summary": {
             "event_count": len(events),
@@ -7600,7 +6998,7 @@ def _event_schema_compatibility(events: Sequence[Mapping[str, Any]]) -> tuple[st
     legacy_count = sum(
         1
         for event in events
-        if str(event.get("schema_version", "legacy")) in {"legacy", "aiwf-event-v0.1", "aiwf-event-v0.2", "aiwf-event-v0.3"}
+        if str(event.get("schema_version", "legacy")) in LEGACY_EVENT_SCHEMA_VERSIONS
     )
     unsupported_count = sum(
         1 for event in events if str(event.get("schema_version", "legacy")) not in KNOWN_EVENT_SCHEMA_VERSIONS
@@ -10660,85 +10058,35 @@ def report_command(root: Path, raw_target: Optional[str], output_format: str) ->
     return 0
 
 
-def _print_metadata_block(title: str, metadata: Mapping[str, str]) -> None:
-    print(f"{title}:")
-    print(f"  Tool: {metadata['tool']}")
-    print(f"  Provider: {metadata['provider']}")
-    print(f"  Model: {metadata['model_name']}")
-    print(f"  Reasoning Effort: {metadata['reasoning_effort']}")
-    print(f"  Source: {metadata['source']}")
-    print(f"  Confidence: {metadata['confidence']}")
-
-
-def _print_runtime_options_block(title: str, options: Mapping[str, str]) -> None:
-    print(f"{title}:")
-    if not options:
-        print("  (none)")
-        return
-    for name in sorted(options):
-        print(f"  {name}: {options[name]}")
+def _print_effective_runtime_options(root: Path, *, show_sources: bool = False) -> None:
+    print("Effective Runtime Options:")
+    for name, record in resolve_aiwf_runtime_options_with_sources(root).items():
+        print(f"  {name}: {record.value}")
+        if show_sources:
+            print(f"    from: {_metadata_source_label(record)}")
 
 
 def metadata_show_command(root: Path) -> int:
-    resolved = resolve_ai_agent_metadata_with_sources(root)
-    profile_state = _current_profile_state(root)
-    _print_effective_metadata_with_sources(
-        resolved,
-        active_profile=profile_state["name"],
-        active_profile_exists=bool(profile_state.get("exists")),
-        include_active_profile=True,
-        include_resolution=True,
-        include_values=False,
-    )
-    print("Effective Metadata:")
-    _print_effective_metadata_with_sources(
-        resolved,
-        active_profile=profile_state["name"],
-        active_profile_exists=bool(profile_state.get("exists")),
-        include_active_profile=False,
-        include_resolution=False,
-        include_source=False,
-    )
+    _print_effective_runtime_options(root)
     warning = _dangling_profile_warning(root)
     if warning:
         print(warning)
     return 0
 
 
-def metadata_allowed_values_command(root: Path, *, field: Optional[str] = None) -> int:
-    del root
-    return print_metadata_allowed_values(field)
-
-
-def metadata_init_command(root: Path) -> int:
-    defaults = _metadata_prompt_defaults()
-    print("Tip: run `./aiwf metadata allowed-values` to see metadata defaults, allowed values, and descriptions.")
-    values = {
-        "tool": _prompt_metadata_value("AIWF_AGENT_TOOL", defaults["tool"]),
-        "provider": _prompt_metadata_value("AIWF_MODEL_PROVIDER", defaults["provider"]),
-        "model_name": _prompt_metadata_value("AIWF_MODEL_NAME", defaults["model_name"]),
-        "reasoning_effort": _prompt_metadata_value("AIWF_REASONING_EFFORT", defaults["reasoning_effort"]),
-        "source": _prompt_metadata_value("AIWF_METADATA_SOURCE", defaults["source"]),
-        "confidence": _prompt_metadata_value("AIWF_METADATA_CONFIDENCE", defaults["confidence"]),
-    }
-    normalized = _normalize_ai_agent_metadata(values)
-    path = _metadata_local_env_path(root)
-    ensure_dir(path.parent)
-    path.write_text("\n".join(_metadata_to_env_lines(normalized)) + "\n", encoding="utf-8")
-    print(f"WROTE  {rel(root, path)}")
+def metadata_retirement_notice(command: str) -> int:
+    print(f"metadata {command} is retired. Use ./aiwf metadata status to inspect runtime options.")
     return 0
 
 
 def metadata_validate_command(root: Path) -> int:
-    metadata = resolve_ai_agent_metadata(root)
-    errors = _metadata_validation_errors(metadata)
-    errors.extend(_runtime_option_validation_errors(resolve_aiwf_runtime_options_with_sources(root)))
+    errors = _runtime_option_validation_errors(resolve_aiwf_runtime_options_with_sources(root))
     dangling_warning = _dangling_profile_warning(root)
     if dangling_warning:
         errors.append(("AIWF-META-PROFILE-004", dangling_warning))
     if not errors:
         print("[INFO] AIWF-META-OK")
-        print("metadata is valid")
+        print("runtime configuration is valid")
         return 0
     for code, message in errors:
         print(f"[ERROR] {code}")
@@ -10758,22 +10106,20 @@ def metadata_profile_create_command(root: Path, name: str) -> int:
         print(f"profile already exists: {profile_name}")
         return 2
     ensure_dir(path.parent)
-    print("Profile stores runtime configuration. Event identity requires explicit per-event evidence.")
     lines = ["AIWF_EVENT_LOG=1"]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"CREATED  {rel(root, path)}")
     return 0
 
 
-# Census-backed migration policy: classify fields explicitly so future registered
-# metadata keys are not silently removed by this cleanup command.
+# Explicit allowlist of the original profile attribution assignments.
 PROFILE_MIGRATION_FIELD_POLICY: Mapping[str, str] = {
-    "tool": "configured tool hint; no workflow/integration consumer",
-    "provider": "configured provider hint; no routing/integration consumer",
-    "model_name": "configured model hint; no model execution/configuration consumer",
-    "reasoning_effort": "configured reasoning hint; no execution configuration consumer",
-    "source": "legacy configured acquisition label; not observation provenance",
-    "confidence": "legacy configured certainty; identity confidence is unsupported",
+    "AIWF_AGENT_TOOL": "configured tool hint",
+    "AIWF_MODEL_PROVIDER": "configured provider hint",
+    "AIWF_MODEL_NAME": "configured model hint",
+    "AIWF_REASONING_EFFORT": "configured reasoning hint",
+    "AIWF_METADATA_SOURCE": "configured acquisition label",
+    "AIWF_METADATA_CONFIDENCE": "configured certainty label",
 }
 PROFILE_MIGRATION_ERROR = "AIWF-PROFILE-MIGRATE-001"
 
@@ -10803,13 +10149,7 @@ def _profile_migration_safe_path(root: Path, path: Path) -> None:
 def _profile_migration_plan(raw: bytes) -> tuple[bytes, list[tuple[str, str, str]]]:
     """Validate the complete known schema before constructing a byte-preserving plan."""
     text = raw.decode("utf-8", errors="strict")
-    # Key names come from the registered schema, but only census-classified fields
-    # are removable; classification is not inferred for future schema additions.
-    removal = {
-        AI_AGENT_METADATA_ENV_MAP[field]: (field, reason)
-        for field, reason in PROFILE_MIGRATION_FIELD_POLICY.items()
-    }
-    supported = set(removal) | {"AIWF_EVENT_LOG"}
+    supported = {*PROFILE_MIGRATION_FIELD_POLICY, "AIWF_EVENT_LOG"}
     seen: set[str] = set()
     retained: list[str] = []
     actions: list[tuple[str, str, str]] = []
@@ -10854,11 +10194,8 @@ def _profile_migration_plan(raw: bytes) -> tuple[bytes, list[tuple[str, str, str
             retained.append(line)
             actions.append(("preserved", key, "runtime configuration controlling optional event logging"))
         else:
-            field, reason = removal[key]
-            values = METADATA_VALUE_REGISTRY[field].get("values")
-            if values is not None and value not in values:
-                raise ValueError(f"line {number}: invalid configured {field} value {value}")
-            actions.append(("removed", key, f"reclassified as configured legacy evidence: {reason}"))
+            reason = PROFILE_MIGRATION_FIELD_POLICY[key]
+            actions.append(("removed", key, f"retired attribution field: {reason}"))
     return "".join(retained).encode("utf-8"), actions
 
 
@@ -10954,12 +10291,6 @@ def metadata_profile_use_command(root: Path, name: str) -> int:
     ensure_dir(current_path.parent)
     current_path.write_text(profile_name + "\n", encoding="utf-8")
     print(f"USING  {profile_name}")
-    if _metadata_local_env_path(root).exists():
-        print("[WARN] .aiwf/metadata.local.env exists and may override the active profile.")
-        print("Run `./aiwf metadata show` to inspect effective metadata.")
-    if any(env_key in os.environ for env_key in AI_AGENT_METADATA_ENV_MAP.values()):
-        print("[WARN] shell AIWF_* metadata variables are present and may override the active profile.")
-        print("Run `./aiwf metadata show` to inspect effective metadata.")
     return 0
 
 
@@ -11005,147 +10336,90 @@ def metadata_profile_show_command(root: Path, name: Optional[str] = None) -> int
         print("Suggested Fix:")
         print(DIAGNOSTICS["AIWF-META-PROFILE-004"]["suggested_fix"])
         return 0 if dangling else 2
-    _print_metadata_block("Profile Metadata", _profile_metadata_values(profile_path))
-    _print_runtime_options_block("Runtime Options", _profile_runtime_options(profile_path))
+    data = _parse_simple_env_file(profile_path)
+    print("Runtime Options:")
+    options = [name for name in AIWF_PROFILE_RUNTIME_OPTIONS if name in data]
+    for key in options:
+        print(f"  {key}: {data[key]}")
+    if not options:
+        print("  (none)")
+    retired_keys = {*PROFILE_MIGRATION_FIELD_POLICY, "AIWF_MODEL_CLASS"}
+    legacy_keys = sorted(retired_keys.intersection(data))
+    if legacy_keys:
+        print("Legacy Identity Settings (inactive):")
+        for key in legacy_keys:
+            print(f"  {key}: {data[key]}")
     return 0
 
 
 def metadata_status_command(root: Path) -> int:
-    profile_state = _current_profile_state(root)
-    local_path = _metadata_local_env_path(root)
-    local_exists = local_path.exists()
-    local_metadata = _normalize_ai_agent_metadata(_extract_ai_agent_metadata_fields(_parse_simple_env_file(local_path))) if local_exists else None
-    shell_metadata_raw = {env_key: str(os.environ[env_key]) for env_key in AI_AGENT_METADATA_ENV_MAP.values() if env_key in os.environ}
-    shell_present = bool(shell_metadata_raw)
-    effective = resolve_ai_agent_metadata_with_sources(root)
-    runtime_options = resolve_aiwf_runtime_options_with_sources(root)
-
-    print("AIWF Metadata Status")
-    print("Active Profile:")
-    print(f"  Name: {profile_state['display_name']}")
-    if profile_state["path"] is None:
-        print("  File: unknown")
-    else:
-        print(f"  File: {rel(root, profile_state['path'])}")
-    print(f"  Exists: {'yes' if profile_state.get('exists') else 'no'}")
-    if profile_state.get("dangling"):
-        print("[WARN] AIWF-META-PROFILE-004")
-        print(DIAGNOSTICS["AIWF-META-PROFILE-004"]["message"])
-    if profile_state.get("exists") and profile_state.get("path") is not None:
-        _print_metadata_block("Profile Metadata", _profile_metadata_values(profile_state["path"]))
-    print("Local Override:")
-    print(f"  File: {rel(root, local_path)}")
-    print(f"  Exists: {'yes' if local_exists else 'no'}")
-    if local_exists and local_metadata is not None:
-        _print_metadata_block("Local Metadata", local_metadata)
-    print("Shell Override:")
-    print(f"  Present: {'yes' if shell_present else 'no'}")
-    if shell_present:
-        _print_metadata_block(
-            "Shell Metadata",
-            _normalize_ai_agent_metadata(_extract_ai_agent_metadata_fields(shell_metadata_raw)),
-        )
-    print("Runtime Options:")
-    event_log = runtime_options["AIWF_EVENT_LOG"]
-    print(f"  AIWF_EVENT_LOG: {event_log.value}")
-    print(f"    from: {_metadata_source_label(event_log)}")
-    print("Effective Metadata:")
-    _print_effective_metadata_with_sources(
-        effective,
-        active_profile=profile_state["name"],
-        active_profile_exists=bool(profile_state.get("exists")),
-        include_active_profile=False,
-        include_resolution=False,
-        indent="  ",
-    )
-    print("Resolution:")
-    if any(record.source_layer == "shell_env" for record in effective.values()):
-        print("  Result: shell env overrides one or more lower metadata layers.")
-    elif any(record.source_layer == "local_env" for record in effective.values()):
-        print("  Result: active profile is overridden by .aiwf/metadata.local.env.")
-    elif any(record.source_layer == "active_profile" for record in effective.values()):
-        print("  Result: active profile provides the effective metadata baseline.")
-    else:
-        print("  Result: no usable profile, local override, or shell override found.")
+    profile = _current_profile_state(root)
+    print("AIWF Runtime Configuration")
+    print(f"Active Profile: {profile['display_name']}")
+    if profile["path"] is not None:
+        print(f"Profile File: {rel(root, profile['path'])}")
+        print(f"Profile File Exists: {'yes' if profile['exists'] else 'no'}")
+    warning = _dangling_profile_warning(root)
+    if warning:
+        print(warning)
+    _print_effective_runtime_options(root, show_sources=True)
     return 0
 
 
 def metadata_report_command(root: Path) -> int:
-    task_dirs = _iter_all_task_dirs(root)
     total_events = 0
-    known_model = 0
-    unknown_model = 0
-    source_distribution: dict[str, int] = {}
-    confidence_distribution: dict[str, int] = {}
-    provider_distribution: dict[str, int] = {}
-    tool_distribution: dict[str, int] = {}
-    identity_classes: dict[str, int] = {}
-    observed_model_events = 0
-    self_reported_model_events = 0
-    conflicting_identity_events = 0
-    unknown_identity_events = 0
+    configured_events = 0
+    configured_model_hint_events = 0
+    configured_distributions: dict[str, Counter[str]] = {
+        field: Counter() for field in ("source", "confidence", "provider", "tool")
+    }
+    identity_classes: Counter[str] = Counter()
+    identity_statuses: Counter[str] = Counter()
+    model_statuses: Counter[str] = Counter()
+    model_sources: Counter[str] = Counter()
 
-    for task_dir in task_dirs:
-        events = _load_events(task_dir)
-        for event in events:
-            if not isinstance(event, dict):
-                continue
+    for task_dir in _iter_all_task_dirs(root):
+        for event in _load_events(task_dir):
             total_events += 1
             evidence = _event_actor_identity_evidence(event)
-            identity = evidence["actor_identity"]
-            for evidence_class in evidence["evidence_classes"]:
-                identity_classes[evidence_class] = identity_classes.get(evidence_class, 0) + 1
-            if identity["status"] == "conflicting":
-                conflicting_identity_events += 1
-            elif identity["status"] == "unknown":
-                unknown_identity_events += 1
-            else:
-                # Aggregate observed status is insufficient: the model claim
-                # itself must have a host/runtime observation source.
-                observed_model_events += int(any(
-                    row["source"] in {"host", "runtime"} and "model" in row
-                    for row in identity["observations"]
-                ))
-                self_reported_model_events += int(any(
-                    row["source"] == "actor" and "model" in row
-                    for row in identity["observations"]
-                ))
-            ai_agent = _extract_event_ai_agent(event)
-            model_name = str(ai_agent.get("model_name", "unknown")).strip() or "unknown"
-            if model_name == "unknown":
-                unknown_model += 1
-            else:
-                known_model += 1
-            source = str(ai_agent.get("source", "unknown")).strip() or "unknown"
-            confidence = str(ai_agent.get("confidence", "low")).strip() or "low"
-            provider = str(ai_agent.get("provider", "unknown")).strip() or "unknown"
-            tool = str(ai_agent.get("tool", "unknown")).strip() or "unknown"
-            source_distribution[source] = source_distribution.get(source, 0) + 1
-            confidence_distribution[confidence] = confidence_distribution.get(confidence, 0) + 1
-            provider_distribution[provider] = provider_distribution.get(provider, 0) + 1
-            tool_distribution[tool] = tool_distribution.get(tool, 0) + 1
+            identity_classes.update(evidence["evidence_classes"])
+            identity_statuses[evidence["actor_identity"]["status"]] += 1
+            model = evidence["model_attribution"]
+            model_statuses[model["status"]] += 1
+            model_sources.update(model["declared_sources"])
 
-    coverage = (known_model / total_events) if total_events else 0.0
+            configured = evidence.get("legacy_configured_context")
+            if not configured:
+                continue
+            configured_events += 1
+            metadata = configured.get("metadata", configured.get("ai_agent"))
+            metadata = metadata if isinstance(metadata, Mapping) else {}
+            legacy_model = configured.get("model")
+            legacy_model = legacy_model if isinstance(legacy_model, Mapping) else {}
+            configured_model_hint_events += int(any(
+                isinstance(value, str) and value.strip().lower() not in {"", "unknown"}
+                for value in (metadata.get("model_name"), legacy_model.get("name"))
+            ))
+            for field, distribution in configured_distributions.items():
+                value = metadata.get(field)
+                if field == "provider" and (not value or value == "unknown"):
+                    value = legacy_model.get("provider", value)
+                if isinstance(value, str) and value.strip():
+                    distribution[value.strip()] += 1
+
     payload = {
-        "metadata_semantics": "configured_context_only",
-        "metadata_coverage": {
-            "total_events": total_events,
-            "known_model": known_model,
-            "unknown_model": unknown_model,
-            "coverage": round(coverage, 3),
+        "total_events": total_events,
+        "legacy_configured_context": {
+            "semantics": "unverified_configured_context",
+            "event_count": configured_events,
+            "model_hint_event_count": configured_model_hint_events,
+            **{f"{field}_distribution": counts for field, counts in configured_distributions.items()},
         },
-        "source_distribution": source_distribution,
-        "confidence_distribution": confidence_distribution,
-        "provider_distribution": provider_distribution,
-        "tool_distribution": tool_distribution,
-        "identity_evidence_classes": identity_classes,
-        "identity_coverage": {
-            "total_events": total_events,
-            "observed_model_events": observed_model_events,
-            "observed_model_coverage": round(observed_model_events / total_events, 3) if total_events else 0.0,
-            "self_reported_model_events": self_reported_model_events,
-            "conflicting_identity_events": conflicting_identity_events,
-            "unknown_identity_events": unknown_identity_events,
+        "actor_identity_evidence": {
+            "evidence_class_counts": identity_classes,
+            "status_counts": identity_statuses,
+            "model_attribution_status_counts": model_statuses,
+            "model_declared_source_counts": model_sources,
         },
     }
     print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -11615,7 +10889,7 @@ def _mutation_inputs(root, args):
     if not workflow_lock.same_runtime_installation(root, Path(__file__)):
         raise ValueError("Use the runtime installed in the bound repository.")
     # Event writers load project configuration and the selected metadata profile.
-    for name in (".env", ".aiwf/metadata.current", ".aiwf/metadata.local.env"):
+    for name in (".env", ".aiwf/metadata.current"):
         _query_path(root, name)
     profile = _active_metadata_profile_name(root)
     if profile:
@@ -12089,37 +11363,32 @@ Use JSON from scripts     query, mutate""",
     p_records.add_argument("--force", action="store_true", help="replace an existing output path after safety checks")
     p_records.set_defaults(func=lambda a, r: package_records_command(r, a))
 
-    p = sub.add_parser("metadata", help="manage AIWF research metadata")
+    p = sub.add_parser("metadata", help="inspect runtime configuration and identity evidence")
     metadata_sub = p.add_subparsers(dest="metadata_command", required=True)
 
-    p_show = metadata_sub.add_parser("show", help="show effective metadata and source layers")
+    p_show = metadata_sub.add_parser("show", help="show effective runtime options")
     p_show.set_defaults(func=lambda a, r: metadata_show_command(r))
 
-    p_status = metadata_sub.add_parser("status", help="show full metadata resolution status")
+    p_status = metadata_sub.add_parser("status", help="show runtime options and their sources")
     p_status.set_defaults(func=lambda a, r: metadata_status_command(r))
 
-    p_init = metadata_sub.add_parser("init", help="interactive metadata initialization")
-    p_init.set_defaults(func=lambda a, r: metadata_init_command(r))
+    p_init = metadata_sub.add_parser("init", help="retired identity configuration command")
+    p_init.set_defaults(func=lambda a, r: metadata_retirement_notice("init"))
 
-    p_validate = metadata_sub.add_parser("validate", help="validate metadata values")
+    p_validate = metadata_sub.add_parser("validate", help="validate runtime configuration")
     p_validate.set_defaults(func=lambda a, r: metadata_validate_command(r))
 
-    p_allowed = metadata_sub.add_parser("allowed-values", help="show allowed metadata values and defaults")
-    p_allowed.add_argument(
-        "--field",
-        choices=sorted(METADATA_VALUE_REGISTRY.keys()),
-        default=None,
-        help="show values for a single metadata field",
-    )
-    p_allowed.set_defaults(func=lambda a, r: metadata_allowed_values_command(r, field=a.field))
+    p_allowed = metadata_sub.add_parser("allowed-values", help="retired identity configuration command")
+    p_allowed.add_argument("--field", help=argparse.SUPPRESS)
+    p_allowed.set_defaults(func=lambda a, r: metadata_retirement_notice("allowed-values"))
 
-    p_report = metadata_sub.add_parser("report", help="report metadata coverage from event logs")
+    p_report = metadata_sub.add_parser("report", help="summarize task-local identity evidence and legacy context")
     p_report.set_defaults(func=lambda a, r: metadata_report_command(r))
 
-    p_profile = metadata_sub.add_parser("profile", help="manage metadata profiles")
+    p_profile = metadata_sub.add_parser("profile", help="manage event logging profiles")
     profile_sub = p_profile.add_subparsers(dest="profile_command", required=True)
 
-    p_profile_create = profile_sub.add_parser("create", help="create a metadata profile from effective metadata")
+    p_profile_create = profile_sub.add_parser("create", help="create a profile that enables optional command logging")
     p_profile_create.add_argument("name")
     p_profile_create.set_defaults(func=lambda a, r: metadata_profile_create_command(r, a.name))
 
@@ -12239,7 +11508,7 @@ def _locked_dispatch(args, root: Path) -> int:
             if command not in {"query", "mutate"}:
                 _verify_workflow_storage(root)
             if writer:
-                for name in (".env", ".aiwf/metadata.current", ".aiwf/metadata.local.env"):
+                for name in (".env", ".aiwf/metadata.current"):
                     workflow_lock.verify_path(root, root / name)
                 profile = _active_metadata_profile_name(root)
                 if profile:

@@ -79,10 +79,10 @@ def test_migration_dry_run_uses_complete_plan_and_leaves_tree_unchanged(tmp_path
     assert _snapshot(root) == before
     assert selected.read_bytes() == LEGACY_PROFILE
     output = capsys.readouterr().out
-    for key in ai_workflow.AI_AGENT_METADATA_ENV_MAP.values():
+    for key in ai_workflow.PROFILE_MIGRATION_FIELD_POLICY:
         assert f"removed: {key}" in output
     assert "preserved: AIWF_EVENT_LOG" in output
-    assert "reclassified as configured legacy evidence" in output
+    assert "retired attribution field" in output
     assert "Historical evidence unchanged" in output
     assert "Dry-run: no files changed." in output
 
@@ -127,11 +127,6 @@ def test_explicit_name_does_not_require_or_modify_current_pointer(tmp_path):
     b"AIWF_MODEL_NAME=gpt-x\nAIWF_MODEL_NAME=gpt-y\n",
     b"AIWF_EVENT_LOG=1\nAIWF_EVENT_LOG=0\n",
     b"AIWF_MODEL_NAME=gpt-x\nINTEGRATION_URL=example\n",
-    b"AIWF_AGENT_TOOL=unregistered\n",
-    b"AIWF_MODEL_PROVIDER=unregistered\n",
-    b"AIWF_REASONING_EFFORT=maximum\n",
-    b"AIWF_METADATA_SOURCE=unknown_source\n",
-    b"AIWF_METADATA_CONFIDENCE=unbounded\n",
     b"AIWF_EVENT_LOG=true\n",
     b"AIWF_EVENT_LOG=1 # keep\n",
     b"AIWF_EVENT_LOG='0' # keep\n",
@@ -229,12 +224,10 @@ def test_atomic_replace_failure_keeps_profile_and_no_temporary_files(tmp_path, m
     }
 
 
-def test_future_registered_field_is_not_automatically_classified_for_removal(tmp_path, monkeypatch):
-    root, _ = _repo(tmp_path, b"AIWF_FUTURE_MODEL=hint\n")
-    monkeypatch.setitem(ai_workflow.AI_AGENT_METADATA_ENV_MAP, "future_model", "AIWF_FUTURE_MODEL")
-    before = _snapshot(root)
-    assert ai_workflow.metadata_profile_migrate_command(root) == 2
-    assert _snapshot(root) == before
+def test_migration_discards_retired_values_without_lookup(tmp_path):
+    root, selected = _repo(tmp_path, b"AIWF_MODEL_PROVIDER=unregistered\nAIWF_METADATA_CONFIDENCE=unbounded\nAIWF_EVENT_LOG=1\n")
+    assert ai_workflow.metadata_profile_migrate_command(root) == 0
+    assert selected.read_bytes() == b"AIWF_EVENT_LOG=1\n"
 
 
 def test_migration_does_not_require_unix_only_fchmod(tmp_path, monkeypatch):
